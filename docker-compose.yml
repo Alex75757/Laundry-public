@@ -1,0 +1,87 @@
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    container_name: laundry-postgres
+    environment:
+      POSTGRES_USER: laundry
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: laundry
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_cron
+      -c cron.database_name=laundry
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U laundry -d laundry"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  mosquitto:
+    build:
+      context: .
+      dockerfile: Dockerfile.mosquitto
+    container_name: laundry-mosquitto
+    volumes:
+      - ./mosquitto/certs:/mosquitto/certs:ro
+    ports:
+      - "8883:8883"
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    container_name: laundry-migrate
+    command: ["./laundry-stats", "migrate"]
+    environment:
+      DATABASE_URL: postgres://laundry:${POSTGRES_PASSWORD:-changeme}@postgres:5432/laundry
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build: .
+    container_name: laundry-stats
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mosquitto:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgres://laundry:${POSTGRES_PASSWORD:-changeme}@postgres:5432/laundry
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      MQTT_TOPIC: ${MQTT_TOPIC:-laundry/+/events}
+      MQTT_USERNAME: ${MQTT_USERNAME:-laundry-client}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_CA_PATH: /app/certs/ca.crt
+      HTTP_ADDR: 0.0.0.0:8080
+      RUST_LOG: ${RUST_LOG:-info}
+      ADMIN_REGISTRATION_KEY: ${ADMIN_REGISTRATION_KEY}
+      JWT_PRIVATE_KEY_PATH: /app/keys/jwt_private.pem
+      JWT_PUBLIC_KEY_PATH: /app/keys/jwt_public.pem
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      WEB_DIST_DIR: /app/frontend/dist
+    volumes:
+      - ./mosquitto/certs/ca.crt:/app/certs/ca.crt:ro
+      - ./keys/jwt_private.pem:/app/keys/jwt_private.pem:ro
+      - ./keys/jwt_public.pem:/app/keys/jwt_public.pem:ro
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
