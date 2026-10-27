@@ -29,6 +29,7 @@ services:
       dockerfile: Dockerfile.mosquitto
     container_name: laundry-mosquitto
     volumes:
+      - ./mosquitto/config:/mosquitto/config
       - ./mosquitto/certs:/mosquitto/certs:ro
     ports:
       - "8883:8883"
@@ -59,8 +60,10 @@ services:
       MQTT_HOST: mosquitto
       MQTT_PORT: "8883"
       MQTT_TOPIC: ${MQTT_TOPIC:-laundry/+/events}
-      MQTT_USERNAME: ${MQTT_USERNAME:-laundry-client}
+      MQTT_USERNAME: ${MQTT_USERNAME:-laundry-stats}
       MQTT_PASSWORD: ${MQTT_PASSWORD}
+      MQTT_PROVISIONER_USERNAME: ${MQTT_PROVISIONER_USERNAME:-provisioner}
+      MQTT_PROVISIONER_PASSWORD: ${MQTT_PROVISIONER_PASSWORD}
       MQTT_CA_PATH: /app/certs/ca.crt
       HTTP_ADDR: 0.0.0.0:8080
       RUST_LOG: ${RUST_LOG:-info}
