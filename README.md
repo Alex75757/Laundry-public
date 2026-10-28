@@ -1,6 +1,6 @@
 # laundry-stats
 
-Self-service laundry statistics and control service. Accepts events from controllers over MQTT (TLS + password), stores them in a partitioned PostgreSQL table, exposes aggregates over HTTP with JWT authentication (RS256, httpOnly cookie), and sends commands back to machines. The Mosquitto Dynamic Security Plugin provisions MQTT users, roles and ACLs automatically when machines are created via the web UI.
+Self-service laundry statistics and control service. Accepts events from controllers over MQTT (TLS + password), stores them in a partitioned PostgreSQL table, exposes aggregates over HTTP with JWT authentication (RS256, httpOnly cookie), and sends commands back to machines. The Mosquitto Dynamic Security Plugin provisions MQTT users, roles and ACLs automatically when machines are created via the web UI. MQTT passwords for machines are stored encrypted (AES-256-GCM) and shown in the web UI on demand.
 
 ## Requirements
 
@@ -26,6 +26,20 @@ Commands are written for **bash** (Linux, macOS, WSL, or Git Bash on Windows) an
        ▲                              ▲                            │
        │  commands                    │  ACL (dynamic)             │
        └──────────────────────────────┴────────────────────────────┘
+                                                                   │
+                                          ┌────────────────────────┼────────────────────────┐
+                                          ▼                        ▼                        ▼
+                                   ┌─────────────┐        ┌─────────────────┐      ┌──────────────┐
+                                   │ PostgreSQL  │        │  HTTP :8080     │      │  /metrics    │
+                                   │ + pg_partman│        │  (JWT RS256)    │      │  Prometheus  │
+                                   │ + pg_cron   │        │  Vue 3 SPA      │      │  scrape      │
+                                   └─────────────┘        └─────────────────┘      └──────────────┘
+                                                                                          ▲
+                                                                                          │
+                                                                                  ┌───────┴────────┐
+                                                                                  │  Prometheus    │
+                                                                                  │  server        │
+                                                                                  └────────────────┘
 ```
 
 Two MQTT clients are used by `laundry-stats`:
@@ -35,6 +49,7 @@ Two MQTT clients are used by `laundry-stats`:
 
 - **MQTT listener**: validates `ts` (max +1h future, max 30d past), writes idempotently (`ON CONFLICT (event_id, ts) DO NOTHING`), updates `machine_last_seen`.
 - **PostgreSQL**: `machine_events` partitioned monthly via `pg_partman`; `pg_cron` calls `run_maintenance_proc()` daily.
+- **Machine passwords**: generated (12–15 chars) on creation, encrypted with AES-256-GCM using `SECRET_KEY` from `.env`, stored in `machines.mqtt_password_encrypted`. Decrypted on `GET /api/machines` and shown in the UI.
 - **HTTP (axum)**: `/health`, `/readyz`, `/auth/*`, `/api/machines`, `/stats/*`, `/metrics`.
 - **JWT**: RS256, httpOnly cookie. **CSRF**: double-submit cookie.
 - **Rate limiting**: `tower-governor` on `/auth/*`.
@@ -79,17 +94,19 @@ MQTT_USERNAME=laundry-stats
 MQTT_PASSWORD=<strong-password-for-laundry-stats>
 MQTT_PROVISIONER_USERNAME=provisioner
 MQTT_PROVISIONER_PASSWORD=<strong-password-for-provisioner>
-MQTT_ADMIN_PASSWORD=<strong-password-for-admin>
+MQTT_ADMIN_PASSWORD=strongPass123
 ADMIN_REGISTRATION_KEY=<long-random-string>
+SECRET_KEY=<base64-encoded-32-bytes>
 ```
 
 Generate random strings:
 
 ```bash
-"$OPENSSL" rand -base64 48
+"$OPENSSL" rand -base64 48   # for passwords and ADMIN_REGISTRATION_KEY
+"$OPENSSL" rand -base64 32   # for SECRET_KEY only (must decode to 32 bytes)
 ```
 
-> **Important:** `MQTT_USERNAME` must be `laundry-stats`, `MQTT_PROVISIONER_USERNAME` must be `provisioner`. Passwords must be at least **12 characters**. `JWT_SECRET` is no longer used — replaced by RSA keys (Step 4).
+> **Important:** `MQTT_USERNAME` must be `laundry-stats`, `MQTT_PROVISIONER_USERNAME` must be `provisioner`. MQTT passwords and `ADMIN_REGISTRATION_KEY` must be at least **12 characters**. `SECRET_KEY` must be **exactly 32 bytes after base64 decoding** (44 chars ending with `=`). If it decodes to 48 bytes, the app panics with `SECRET_KEY must be 32 bytes`.
 
 ### Step 3. Generate Mosquitto certificates (TLS)
 
@@ -255,21 +272,14 @@ Body: `{"ok":true,"expires_in":43200}`.
 
 Open `http://localhost:8080/machines` and add a machine (e.g. `washer-01`). On `POST /api/machines`:
 
-1. Machine is inserted into `machines`.
-2. **`provisioner`** publishes `createClient` to `$CONTROL/dynamic-security/v1` with `correlationData`.
-3. Waits for the reply on `$CONTROL/dynamic-security/v1/response` (matching `correlationData`).
-4. Publishes `createRole`, then two `addRoleACL`, then `addClientRole`, waiting for each.
-5. Returns the generated MQTT password (shown once).
+1. Password (12–15 chars) is generated and encrypted with `SECRET_KEY` (AES-256-GCM).
+2. Machine is inserted into `machines` with `mqtt_password_encrypted`.
+3. **`provisioner`** publishes `createClient`, `createRole`, two `addRoleACL`, `addClientRole` to `$CONTROL/dynamic-security/v1`, each with `correlationData`, waiting for the reply on `$CONTROL/dynamic-security/v1/response`.
+4. Returns the generated MQTT password (shown in the UI and stored encrypted).
 
-If any step fails, the machine is removed from the DB and the API returns `500`.
+If any provisioning step fails, the machine is removed from the DB and the API returns `500`.
 
-> The generated password must be flashed into the controller. If lost, rotate via `mosquitto_ctrl dynsec setClientPassword`.
-
-> If a previous attempt timed out after `createClient` succeeded, a retry fails with `Client already exists`. Delete the leftover client first:
-> ```powershell
-> MOSQ_CTRL dynsec deleteClient washer-01
-> MOSQ_CTRL dynsec deleteRole role-washer-01
-> ```
+> Password is visible in the «Пароль» column of the machines table (decrypted on `GET /api/machines`). It can be copied via the 📋 button. If `SECRET_KEY` is lost, stored passwords cannot be decrypted.
 
 ### Step 11. Verify
 
@@ -289,10 +299,10 @@ curl -s http://localhost:8080/metrics | grep -E 'axum_http_requests_total|mqtt_c
 
 ### Step 12. Send a test MQTT event
 
-**Option A: machine credentials** (if saved)
+**Option A: machine credentials** (visible in the UI)
 
 ```bash
-MQTT_PASS="<password generated for washer-01>"
+MQTT_PASS="<password from the «Пароль» column>"
 
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$(pwd)/mosquitto/certs:/certs" \
@@ -371,7 +381,13 @@ The broker rejects the publish. The event does **not** appear in the DB.
 
 - `/login` — login form (sets httpOnly cookie).
 - `/` — dashboard with daily cycles chart.
-- `/machines` — machine directory: add (auto-provisions MQTT user/role/ACL, returns password once), edit, archive/restore, delete (only without history), toggle «Show archived».
+- `/machines` — machine directory:
+  - **Add** a machine: generates MQTT password (12–15 chars), encrypts it, provisions MQTT user/role/ACL, returns the password.
+  - **Password column**: shows the decrypted password for each machine, with a 📋 copy button.
+  - **Edit** kind and location (only for active machines).
+  - **Archive** / **Restore** — hides a machine without deleting history.
+  - **Delete** — only if the machine has no history.
+  - Toggle «Show archived».
 
 ### Development mode
 
@@ -428,7 +444,7 @@ Old tokens become invalid — all users must log in again.
 MOSQ_CTRL dynsec setClientPassword washer-01 "new-password"
 ```
 
-Then update the controller firmware.
+Then update `machines.mqtt_password_encrypted` in the DB manually (or add a dedicated endpoint), because the stored ciphertext is now out of sync with Mosquitto.
 
 ### Rotate the `provisioner` password
 
@@ -437,6 +453,36 @@ MOSQ_CTRL dynsec setClientPassword provisioner "new-provisioner-password"
 ```
 
 Then update `MQTT_PROVISIONER_PASSWORD` in `.env` and restart `app`.
+
+### Rotate `SECRET_KEY`
+
+`SECRET_KEY` encrypts machine passwords in the DB. Rotating it **invalidates all stored passwords** — they cannot be decrypted with the new key. To rotate without data loss, you would need to decrypt with the old key and re-encrypt with the new one (not implemented). For local development, it's safe to rotate and re-create machines.
+
+## Events
+
+`machine_events` stores five event types. The `type` field in the JSON payload must exactly match one of these values (typos like `payment_recieved` are rejected with `unknown variant`).
+
+| Type | Required fields | Affects `cycles` | Affects `revenue_rub` | Updates `machine_last_seen` |
+|---|---|---|---|---|
+| `cycle_started` | `machine_id`, `ts`, optional `program_code` | no | no | yes |
+| `cycle_finished` | `machine_id`, `ts`, `duration_sec` | **yes** | no | yes |
+| `cycle_failed` | `machine_id`, `ts`, `reason` | no | no | yes |
+| `payment_received` | `machine_id`, `ts`, `amount_rub` | no | **yes** | yes |
+| `heartbeat` | `machine_id`, `ts` | no | no | yes |
+
+`event_id` is optional; if omitted, the server generates a UUID v4. If provided, `(event_id, ts)` is used for idempotency (`ON CONFLICT DO NOTHING`).
+
+`ts` is validated: not more than **1 hour in the future**, not older than **30 days**.
+
+Examples:
+
+```json
+{"type":"cycle_started","event_id":"550e8400-e29b-41d4-a716-446655440000","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z","program_code":"cotton-40"}
+{"type":"cycle_finished","event_id":"550e8400-e29b-41d4-a716-446655440001","machine_id":"washer-01","ts":"2026-10-28T12:30:00Z","duration_sec":1800}
+{"type":"cycle_failed","event_id":"550e8400-e29b-41d4-a716-446655440002","machine_id":"washer-01","ts":"2026-10-28T12:30:00Z","reason":"drain error"}
+{"type":"payment_received","event_id":"550e8400-e29b-41d4-a716-446655440003","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z","amount_rub":300.0}
+{"type":"heartbeat","event_id":"550e8400-e29b-41d4-a716-446655440004","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z"}
+```
 
 ## Monitoring
 
@@ -471,9 +517,11 @@ scrape_configs:
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `app` panics: `SECRET_KEY must be 32 bytes: [...]` | `SECRET_KEY` decodes to ≠32 bytes (e.g. generated with `-base64 48`) | Generate with `openssl rand -base64 32` (44 chars, ends with `=`) |
 | `invalid RSA private key` | Key is not PEM/PKCS#8 | Regenerate (Step 4) |
 | `migrate` → `schema "partman" does not exist` | Migration order broken | `20261018_*` must run first; reset with `docker compose down -v` |
 | `migrate` → `Unable to find given parent table` | `machine_events` not created before `create_parent()` | `init_partitioned_events` must have a **lower version** than `register_partman` |
+| `migrate` → `migration 20261025 was previously applied but has been modified` | An already-applied migration file was edited | Do not edit applied migrations; create a new one with a higher version. For local dev: `docker compose down -v` |
 | `migrate` → `MQTT_USERNAME must be set` | `Config::from_env()` called before `migrate` check | Move the `if args[1] == "migrate"` block before `Config::from_env()` |
 | `mosquitto_ctrl dynsec init` → `Empty password` | Interactive prompt lost input | Pass password as an argument (Step 5.1) |
 | `mosquitto_ctrl dynsec init` → `File exists` | File already present | Remove `dynamic-security.json` or skip `init` |
@@ -482,7 +530,8 @@ scrape_configs:
 | `app` → `NotAuthorized` on connect | Wrong `MQTT_USERNAME` or missing ACL | Set `MQTT_USERNAME=laundry-stats`; check `stats-role` |
 | `app` → `ConnectionAborted` during machine creation | `laundry-stats` had `$CONTROL` rights, plugin disconnected it | Remove `$CONTROL` from `stats-role`; use `provisioner` (Step 7) |
 | `POST /api/machines` → `timeout` | `provisioner` not receiving reply | Ensure `provisioner-role` has `subscribeLiteral` + `publishClientReceive` on `$CONTROL/.../response`; ensure `prov_tx` in `AppState` is the same channel as in `provisioner_loop` |
-| `POST /api/machines` → `Client already exists` | Leftover from previous timeout | `MOSQ_CTRL dynsec deleteClient <id>`, `MOSQ_CTRL dynsec deleteRole role-<id>` |
+| `POST /api/machines` → `net::ERR_EMPTY_RESPONSE` | Panic in handler (often `SECRET_KEY` or missing column) | Check `docker compose logs app` for `panicked at`; fix the cause |
+| Password column shows `—` for new machines | `mqtt_password` not returned by `GET /api/machines`, or template missing `<td>` | Check DevTools → Network → Response for `mqtt_password`; check `MachinesView.vue` has `<td>` for password |
 | `mosquitto_pub` → `Bad file descriptor` | Git Bash + Docker stdio | Use PowerShell for `docker run` |
 | `docker compose exec` hangs | Git Bash MinTTY TTY | Use PowerShell |
 | `/readyz` → 503 | `pg_cron` did not run maintenance | Check `cron.job`, Postgres logs |
@@ -515,7 +564,8 @@ scrape_configs:
 │   ├── 20261022_register_partman.sql
 │   ├── 20261023_schedule_maintenance.sql
 │   ├── 20261024_init_machine_last_seen.sql
-│   └── 20261025_add_machine_archived_at.sql
+│   ├── 20261025_add_machine_archived_at.sql
+│   └── 20261026_add_machine_password.sql
 ├── frontend/                  # Vue 3 SPA
 └── src/
     ├── main.rs
