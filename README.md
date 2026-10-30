@@ -56,6 +56,62 @@ Two MQTT clients are used by `laundry-stats`:
 - **Metrics**: `axum-prometheus` + `metrics`. Prometheus scrapes `/metrics`.
 - **Frontend**: Vue 3 SPA (Composition API) built with Vite, served by axum from `frontend/dist`.
 
+## End-to-end architecture
+
+The full chain from a customer at the kiosk to the physical machine:
+
+```
+┌─────────────────┐   HTTPS    ┌──────────────────┐   MQTT/TLS   ┌──────────────┐   MQTT/TLS   ┌──────────────┐
+│ Kiosk (Vue)     │ ─────────► │  laundry-stats   │ ───────────► │  Mosquitto   │ ───────────► │  ESP32       │
+│ /kiosk          │ ◄───────── │  (Rust/axum)     │ ◄─────────── │  (broker)    │ ◄─────────── │  (machine)   │
+└─────────────────┘  status    └────────┬─────────┘   commands   └──────────────┘   events     └──────┬───────┘
+                                         │                                                             │
+                                         │ SQL                                                         │ GPIO
+                                         ▼                                                             ▼
+                                  ┌─────────────┐                                              ┌──────────────┐
+                                  │ PostgreSQL  │                                              │ Machine PCB  │
+                                  │ + pg_partman│                                              │ (pulse/start)│
+                                  │ + pg_cron   │                                              └──────────────┘
+                                  └─────────────┘
+```
+
+**Roles:**
+
+- **Kiosk (Vue, `/kiosk`)** — customer-facing UI in the laundry. Shows free machines, initiates payment, displays status. Talks only to `laundry-stats` over HTTPS with a `X-Kiosk-Token`. No direct MQTT or DB access.
+- **`laundry-stats`** — orchestrator. Validates kiosk token, creates orders, calls the payment provider, publishes `start` commands to `laundry/{machine_id}/commands`, stores order status.
+- **Mosquitto** — MQTT broker with TLS and Dynamic Security Plugin. Each machine (ESP32) has its own MQTT user and ACL: publish only to its `laundry/{id}/events`, subscribe only to its `laundry/{id}/commands`.
+- **ESP32** — on-machine controller. Subscribes to commands, drives a relay to emulate the machine's «start» / coin pulse, reads a current sensor (ACS712/SCT-013), publishes `cycle_started` / `cycle_finished` / `heartbeat` back to MQTT.
+- **Machine PCB** — the physical control board. ESP32 does **not** drive the motor directly; it only closes the pulse/start input via an opto-isolated relay.
+- **PostgreSQL** — stores `machines`, `users`, `machine_events` (partitioned), `machine_last_seen`, and (optionally) `orders`.
+
+**Data flow (one wash):**
+
+1. Customer taps a free machine on the kiosk.
+2. Kiosk calls `POST /api/kiosk/order` (with `X-Kiosk-Token`). `laundry-stats` creates an order and returns a QR code / payment link.
+3. Customer pays. The payment provider calls a webhook on `laundry-stats` (or the kiosk polls `GET /api/kiosk/order/{id}` until `paid`).
+4. On `paid`, `laundry-stats` publishes `{"action":"start","order_id":"..."}` to `laundry/{machine_id}/commands`.
+5. ESP32 receives the command, closes the relay for ~500 ms, then reads the current sensor.
+6. If current is detected, ESP32 publishes `cycle_started`; while current flows, it publishes `heartbeat` every 30 s; when current drops, it publishes `cycle_finished` with `duration_sec`.
+7. `laundry-stats` stores the event in `machine_events` and updates `machine_last_seen`. The kiosk sees the new status on the next poll.
+
+**What lives on the machine (ESP32):**
+
+- ESP32 (Wi-Fi, MQTT/TLS client).
+- Opto-isolated relay module (start/pulse input).
+- Current sensor (ACS712 or SCT-013) for real cycle detection.
+- 220V → 5V power supply (e.g. Hi-Link HLK-PM01).
+- Harness to the machine's pulse/coin connector (model-specific).
+
+> ESP32 never connects to 220V or motor circuits directly. Only the relay contacts touch the machine's low-voltage control input, and only through an opto-isolator.
+
+**Kiosk endpoints (planned):**
+
+- `GET /api/kiosk/machines` — list of machines with `id`, `kind`, `status` (`free` / `busy`), no admin fields.
+- `POST /api/kiosk/order` — create an order, return `order_id` and `qr_url`.
+- `GET /api/kiosk/order/{id}` — order status (`pending` / `paid` / `failed`).
+
+All kiosk endpoints require `X-Kiosk-Token` (value from `KIOSK_TOKEN` in `.env`). They are **not** protected by JWT — the kiosk is a separate trust boundary.
+
 ## Installation
 
 ### Step 0. Prepare the shell

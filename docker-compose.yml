@@ -65,6 +65,7 @@ services:
       MQTT_PROVISIONER_USERNAME: ${MQTT_PROVISIONER_USERNAME:-provisioner}
       MQTT_PROVISIONER_PASSWORD: ${MQTT_PROVISIONER_PASSWORD}
       SECRET_KEY: ${SECRET_KEY}
+      KIOSK_TOKEN: ${KIOSK_TOKEN}
       MQTT_CA_PATH: /app/certs/ca.crt
       HTTP_ADDR: 0.0.0.0:8080
       RUST_LOG: ${RUST_LOG:-info}
@@ -86,6 +87,16 @@ services:
       retries: 3
       start_period: 10s
     restart: unless-stopped
-
+  kiosk:
+    build:
+      context: .
+      dockerfile: Dockerfile.kiosk
+    container_name: laundry-kiosk
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "8081:80"
+    restart: unless-stopped
 volumes:
   postgres_data:
