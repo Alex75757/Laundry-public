@@ -98,5 +98,24 @@ services:
     ports:
       - "8081:80"
     restart: unless-stopped
+  esp32-emulator:
+    build:
+      context: ./emulator
+      dockerfile: Dockerfile
+    container_name: laundry-esp32-emulator
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "8883"
+      MQTT_USERNAME: ${EMULATOR_MACHINE_ID:-w6}
+      MQTT_PASSWORD: ${EMULATOR_MACHINE_PASSWORD}
+      MQTT_CA_PATH: /app/certs/ca.crt
+      CYCLE_DURATION_SEC: ${CYCLE_DURATION_SEC:-10}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./mosquitto/certs/ca.crt:/app/certs/ca.crt:ro
+    depends_on:
+      mosquitto:
+        condition: service_started
+    restart: unless-stopped
 volumes:
   postgres_data:
