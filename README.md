@@ -2,12 +2,17 @@
 
 Self-service laundry statistics and control service. Accepts events from controllers over MQTT (TLS + password), stores them in a partitioned PostgreSQL table, exposes aggregates over HTTP with JWT authentication (RS256, httpOnly cookie), and sends commands back to machines. The Mosquitto Dynamic Security Plugin provisions MQTT users, roles and ACLs automatically when machines are created via the web UI. MQTT passwords for machines are stored encrypted (AES-256-GCM) and shown in the web UI on demand.
 
+Two frontends are served:
+
+- **Admin SPA** — `http://localhost:8080/` (Rust/axum, `dist`).
+- **Kiosk SPA** — `http://localhost:8081/kiosk` (Nginx, `dist-kiosk`). The kiosk is isolated: it is not available on `:8080`, and its API (`/api/kiosk/*`) is authenticated by `X-Kiosk-Token`, not JWT.
+
 ## Requirements
 
 - Docker Engine 20.10+
 - Docker Compose v2
 - OpenSSL (for keys and certificates)
-- Free ports: `5432` (PostgreSQL), `8883` (MQTT), `8080` (HTTP)
+- Free ports: `5432` (PostgreSQL), `8883` (MQTT), `8080` (admin HTTP), `8081` (kiosk HTTP)
 
 ## Platform notes
 
@@ -15,6 +20,7 @@ Commands are written for **bash** (Linux, macOS, WSL, or Git Bash on Windows) an
 
 - **Git Bash** — for `openssl` and `mosquitto_ctrl` with `$CONTROL` escaping.
 - **PowerShell** — for `docker compose exec`, because Git Bash (MinTTY) hangs on TTY.
+- **`curl.exe`** — в PowerShell `curl` — алиас `Invoke-WebRequest`; используйте `curl.exe` для настоящего curl.
 
 ## Architecture
 
@@ -32,29 +38,31 @@ Commands are written for **bash** (Linux, macOS, WSL, or Git Bash on Windows) an
                                    ┌─────────────┐        ┌─────────────────┐      ┌──────────────┐
                                    │ PostgreSQL  │        │  HTTP :8080     │      │  /metrics    │
                                    │ + pg_partman│        │  (JWT RS256)    │      │  Prometheus  │
-                                   │ + pg_cron   │        │  Vue 3 SPA      │      │  scrape      │
+                                   │ + pg_cron   │        │  Admin SPA      │      │  scrape      │
                                    └─────────────┘        └─────────────────┘      └──────────────┘
-                                                                                          ▲
-                                                                                          │
-                                                                                  ┌───────┴────────┐
-                                                                                  │  Prometheus    │
-                                                                                  │  server        │
-                                                                                  └────────────────┘
+
+┌─────────────────┐   HTTPS   ┌──────────────────┐   HTTP (proxy)   ┌──────────────────┐
+│ Kiosk SPA       │ ────────► │ Nginx (kiosk)    │ ───────────────► │  laundry-stats   │
+│ (Vue, :8081)    │           │ :8081 → :80      │  /api/kiosk/*    │  :8080           │
+└─────────────────┘           └──────────────────┘                  └──────────────────┘
 ```
 
 Two MQTT clients are used by `laundry-stats`:
 
-- **`laundry-stats`** — main client. Subscribes to `laundry/+/events`, publishes to `laundry/{machine_id}/commands`. It **never** touches `$CONTROL`, so the Dynamic Security Plugin never disconnects it when policies change.
+- **`laundry-stats`** — main client. Subscribes to `laundry/+/events`, publishes to `laundry/+/commands` and (for `payment_received`) to `laundry/+/events`. It **never** touches `$CONTROL`.
 - **`provisioner`** — dedicated client that only talks to `$CONTROL/dynamic-security/v1` (createClient, createRole, addRoleACL, addClientRole, deleteClient, deleteRole). Used **only** during machine provisioning. If the plugin disconnects it, the main client is unaffected.
 
-- **MQTT listener**: validates `ts` (max +1h future, max 30d past), writes idempotently (`ON CONFLICT (event_id, ts) DO NOTHING`), updates `machine_last_seen`.
-- **PostgreSQL**: `machine_events` partitioned monthly via `pg_partman`; `pg_cron` calls `run_maintenance_proc()` daily.
+- **MQTT listener**: validates `ts` (max +1h future, max 30d past), writes idempotently (`ON CONFLICT (event_id, ts) DO NOTHING`), updates `machine_last_seen`, releases the machine on `cycle_finished`/`cycle_failed`.
+- **PostgreSQL**: `machine_events` partitioned monthly via `pg_partman`; `pg_cron` calls `run_maintenance_proc()` daily. `machines.status` (`free`/`busy`) is updated atomically via `try_acquire_machine`.
 - **Machine passwords**: generated (12–15 chars) on creation, encrypted with AES-256-GCM using `SECRET_KEY` from `.env`, stored in `machines.mqtt_password_encrypted`. Decrypted on `GET /api/machines` and shown in the UI.
-- **HTTP (axum)**: `/health`, `/readyz`, `/auth/*`, `/api/machines`, `/stats/*`, `/metrics`.
-- **JWT**: RS256, httpOnly cookie. **CSRF**: double-submit cookie.
-- **Rate limiting**: `tower-governor` on `/auth/*`.
+- **Orders**: `orders` table stores `id`, `machine_id`, `amount_rub`, `status` (`pending`/`paid`/`failed`/`cancelled`), `payment_id`, `qr_url`, `paid_at`.
+- **HTTP (axum)**: `/health`, `/readyz`, `/auth/*`, `/api/machines`, `/api/kiosk/*`, `/stats/*`, `/emulator/*`, `/metrics`.
+- **JWT**: RS256, httpOnly cookie. **CSRF**: double-submit cookie (excluded for `/api/kiosk/*`, `/emulator/*`).
+- **Rate limiting**: `tower-governor` on `/auth/*` (burst 2, 4/sec).
 - **Metrics**: `axum-prometheus` + `metrics`. Prometheus scrapes `/metrics`.
-- **Frontend**: Vue 3 SPA (Composition API) built with Vite, served by axum from `frontend/dist`.
+- **Admin SPA**: Vue 3 (Composition API) built with Vite, served by axum from `dist`.
+- **Kiosk SPA**: Vue 3 module in `frontend/src/kiosk/`, built separately into `dist-kiosk`, served by Nginx on `:8081`.
+- **ESP32 emulator**: `emulator/` — Rust service that subscribes to `laundry/+/commands` and publishes `cycle_started`/`cycle_finished` to `laundry/+/events`, simulating a machine.
 
 ## End-to-end architecture
 
@@ -63,7 +71,7 @@ The full chain from a customer at the kiosk to the physical machine:
 ```
 ┌─────────────────┐   HTTPS    ┌──────────────────┐   MQTT/TLS   ┌──────────────┐   MQTT/TLS   ┌──────────────┐
 │ Kiosk (Vue)     │ ─────────► │  laundry-stats   │ ───────────► │  Mosquitto   │ ───────────► │  ESP32       │
-│ /kiosk          │ ◄───────── │  (Rust/axum)     │ ◄─────────── │  (broker)    │ ◄─────────── │  (machine)   │
+│ /kiosk (:8081)  │ ◄───────── │  (Rust/axum)     │ ◄─────────── │  (broker)    │ ◄─────────── │  (machine)   │
 └─────────────────┘  status    └────────┬─────────┘   commands   └──────────────┘   events     └──────┬───────┘
                                          │                                                             │
                                          │ SQL                                                         │ GPIO
@@ -77,22 +85,25 @@ The full chain from a customer at the kiosk to the physical machine:
 
 **Roles:**
 
-- **Kiosk (Vue, `/kiosk`)** — customer-facing UI in the laundry. Shows free machines, initiates payment, displays status. Talks only to `laundry-stats` over HTTPS with a `X-Kiosk-Token`. No direct MQTT or DB access.
-- **`laundry-stats`** — orchestrator. Validates kiosk token, creates orders, calls the payment provider, publishes `start` commands to `laundry/{machine_id}/commands`, stores order status.
-- **Mosquitto** — MQTT broker with TLS and Dynamic Security Plugin. Each machine (ESP32) has its own MQTT user and ACL: publish only to its `laundry/{id}/events`, subscribe only to its `laundry/{id}/commands`.
-- **ESP32** — on-machine controller. Subscribes to commands, drives a relay to emulate the machine's «start» / coin pulse, reads a current sensor (ACS712/SCT-013), publishes `cycle_started` / `cycle_finished` / `heartbeat` back to MQTT.
+- **Kiosk (Vue, `:8081`)** — customer-facing UI in the laundry. Shows free machines (`status = 'free'`), creates an order, opens the emulator payment page, displays status. Talks only to `laundry-stats` over HTTPS with a `X-Kiosk-Token`. No direct MQTT or DB access.
+- **`laundry-stats`** — orchestrator. Validates kiosk token, atomically acquires the machine (`try_acquire_machine`), creates an order, calls the payment provider (emulator), publishes `payment_received` and `start` to `laundry/{machine_id}/commands`, stores order status, releases the machine on `cycle_finished`/`cycle_failed`.
+- **Mosquitto** — MQTT broker with TLS and Dynamic Security Plugin. Each machine (ESP32) has its own MQTT user and ACL: publish only to its `laundry/{id}/events`, subscribe only to its `laundry/{id}/commands`. `laundry-stats` has `subscribePattern` on `laundry/+/events`, `publishClientSend` on `laundry/+/events` (for `payment_received`) and `laundry/+/commands` (for `start`).
+- **ESP32** — on-machine controller. Subscribes to `laundry/{id}/commands`, drives a relay to emulate the machine's «start» / coin pulse, reads a current sensor (ACS712/SCT-013), publishes `cycle_started` / `cycle_finished` / `heartbeat` back to MQTT.
 - **Machine PCB** — the physical control board. ESP32 does **not** drive the motor directly; it only closes the pulse/start input via an opto-isolated relay.
-- **PostgreSQL** — stores `machines`, `users`, `machine_events` (partitioned), `machine_last_seen`, and (optionally) `orders`.
+- **PostgreSQL** — stores `machines` (with `status`), `users`, `machine_events` (partitioned), `machine_last_seen`, `orders`.
+- **Emulator** — `/emulator/pay/{payment_id}` and `/emulator/webhook` simulate the payment provider. `window.close()` closes the emulator tab after the webhook.
+- **ESP32 emulator** (`emulator/`) — Rust service that subscribes to `laundry/+/commands` and publishes `cycle_started`/`cycle_finished` to `laundry/+/events`, simulating a machine without real hardware.
 
 **Data flow (one wash):**
 
 1. Customer taps a free machine on the kiosk.
-2. Kiosk calls `POST /api/kiosk/order` (with `X-Kiosk-Token`). `laundry-stats` creates an order and returns a QR code / payment link.
-3. Customer pays. The payment provider calls a webhook on `laundry-stats` (or the kiosk polls `GET /api/kiosk/order/{id}` until `paid`).
-4. On `paid`, `laundry-stats` publishes `{"action":"start","order_id":"..."}` to `laundry/{machine_id}/commands`.
-5. ESP32 receives the command, closes the relay for ~500 ms, then reads the current sensor.
-6. If current is detected, ESP32 publishes `cycle_started`; while current flows, it publishes `heartbeat` every 30 s; when current drops, it publishes `cycle_finished` with `duration_sec`.
-7. `laundry-stats` stores the event in `machine_events` and updates `machine_last_seen`. The kiosk sees the new status on the next poll.
+2. Kiosk calls `POST /api/kiosk/order` (with `X-Kiosk-Token`). `laundry-stats` atomically acquires the machine (`status = 'busy'`), creates an order (`pending`), returns a `qr_url` to the emulator page.
+3. Customer opens the emulator page and clicks «Оплатить» (or «Отказать»).
+4. **«Оплатить»**: `emulator_webhook` marks the order `paid`, publishes `payment_received` (to `laundry/{id}/events`) and `start` (to `laundry/{id}/commands`).
+5. ESP32 emulator receives `start`, publishes `cycle_started`, waits `CYCLE_DURATION_SEC`, publishes `cycle_finished`.
+6. `laundry-stats` stores events in `machine_events`, updates `machine_last_seen`, releases the machine (`status = 'free'`) on `cycle_finished`.
+7. Kiosk polls `GET /api/kiosk/machines` every 5 seconds and sees the machine as `free` again.
+8. **«Отказать»**: `emulator_webhook` releases the machine (`status = 'free'`) and marks the order `failed`; no `start`, no events.
 
 **What lives on the machine (ESP32):**
 
@@ -104,11 +115,12 @@ The full chain from a customer at the kiosk to the physical machine:
 
 > ESP32 never connects to 220V or motor circuits directly. Only the relay contacts touch the machine's low-voltage control input, and only through an opto-isolator.
 
-**Kiosk endpoints (planned):**
+**Kiosk endpoints:**
 
-- `GET /api/kiosk/machines` — list of machines with `id`, `kind`, `status` (`free` / `busy`), no admin fields.
-- `POST /api/kiosk/order` — create an order, return `order_id` and `qr_url`.
-- `GET /api/kiosk/order/{id}` — order status (`pending` / `paid` / `failed`).
+- `GET /api/kiosk/machines` — list of machines with `id`, `kind`, `location`, `status` (`free` / `busy`), no admin fields.
+- `POST /api/kiosk/order` — create an order, return `order_id`, `qr_url`, `payment_id`. Returns `409` if the machine is `busy` or `archived`.
+- `GET /api/kiosk/order/{id}` — order status (`pending` / `paid` / `failed` / `cancelled`).
+- `POST /api/kiosk/order/{id}/cancel` — cancel a `pending` order, release the machine.
 
 All kiosk endpoints require `X-Kiosk-Token` (value from `KIOSK_TOKEN` in `.env`). They are **not** protected by JWT — the kiosk is a separate trust boundary.
 
@@ -153,18 +165,34 @@ MQTT_PROVISIONER_PASSWORD=<strong-password-for-provisioner>
 MQTT_ADMIN_PASSWORD=strongPass123
 ADMIN_REGISTRATION_KEY=<long-random-string>
 SECRET_KEY=<base64-encoded-32-bytes>
+KIOSK_TOKEN=<long-random-string>
+EMULATOR_MACHINE_ID=w6
+EMULATOR_MACHINE_PASSWORD=<пароль w6 из UI после создания = eFcP8DEjpCuBCYg>
+CYCLE_DURATION_SEC=10
 ```
 
 Generate random strings:
 
 ```bash
-"$OPENSSL" rand -base64 48   # for passwords and ADMIN_REGISTRATION_KEY
+"$OPENSSL" rand -base64 48   # for passwords, ADMIN_REGISTRATION_KEY, KIOSK_TOKEN
 "$OPENSSL" rand -base64 32   # for SECRET_KEY only (must decode to 32 bytes)
 ```
 
 > **Important:** `MQTT_USERNAME` must be `laundry-stats`, `MQTT_PROVISIONER_USERNAME` must be `provisioner`. MQTT passwords and `ADMIN_REGISTRATION_KEY` must be at least **12 characters**. `SECRET_KEY` must be **exactly 32 bytes after base64 decoding** (44 chars ending with `=`). If it decodes to 48 bytes, the app panics with `SECRET_KEY must be 32 bytes`.
 
-### Step 3. Generate Mosquitto certificates (TLS)
+### Step 3. Create `frontend/.env` for the kiosk
+
+```bash
+cat > frontend/.env <<EOF
+VITE_KIOSK_TOKEN=<same KIOSK_TOKEN as in root .env>
+EOF
+```
+
+> **Important:** Vite exposes only variables prefixed with `VITE_`. The root `.env` `KIOSK_TOKEN` is **not** visible to the frontend, so `frontend/.env` is required. The value must match the root `KIOSK_TOKEN`.
+
+> `frontend/.env` must not be committed to git.
+
+### Step 4. Generate Mosquitto certificates (TLS)
 
 > Git Bash converts `/CN=...` into a Windows path. Use `MSYS_NO_PATHCONV=1` for every `openssl` call with `/...`.
 
@@ -198,7 +226,7 @@ Verify SAN (from the project root):
 # Expected: DNS:mosquitto, DNS:localhost
 ```
 
-### Step 4. Generate RSA keys for JWT (RS256)
+### Step 5. Generate RSA keys for JWT (RS256)
 
 ```bash
 mkdir -p keys
@@ -214,11 +242,9 @@ mkdir -p keys
 
 > `keys/jwt_private.pem` is a secret. Do not commit `keys/`.
 
-### Step 5. Configure Mosquitto with Dynamic Security Plugin
+### Step 6. Configure Mosquitto with Dynamic Security Plugin
 
-**5.1. Initialise the plugin (one time)**
-
-The plugin must write to `dynamic-security.json` at runtime. Create the file from a container running as `mosquitto`:
+**6.1. Initialise the plugin (one time)**
 
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm --user mosquitto \
@@ -229,7 +255,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --user mosquitto \
 
 Replace `"пароль-из-env"` with `MQTT_ADMIN_PASSWORD` (≥12 chars).
 
-**5.2. `mosquitto/config/mosquitto.conf`**
+**6.2. `mosquitto/config/mosquitto.conf`**
 
 ```conf
 plugin /usr/lib/mosquitto_dynamic_security.so
@@ -245,7 +271,7 @@ tls_version tlsv1.2
 
 > Do **not** add `password_file`, `acl_file`, or `per_listener_settings true` — they conflict with the plugin.
 
-**5.3. Writable JSON**
+**6.3. Writable JSON**
 
 Mount `mosquitto/config` read-write (not `:ro`), otherwise the plugin cannot persist changes:
 
@@ -254,16 +280,16 @@ volumes:
   - ./mosquitto/config:/mosquitto/config
 ```
 
-### Step 6. Start the stack
+### Step 7. Start the stack
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-Expected: `postgres` — `healthy`, `mosquitto` — `running`, `migrate` — `exited (0)`, `app` — `running`, `healthy`.
+Expected: `postgres` — `healthy`, `mosquitto` — `running`, `migrate` — `exited (0)`, `app` — `running`, `healthy`, `kiosk` — `running`, `esp32-emulator` — `running`.
 
-### Step 7. Provision `laundry-stats` and `provisioner`
+### Step 8. Provision `laundry-stats` and `provisioner`
 
 Execute in **PowerShell**:
 
@@ -274,10 +300,11 @@ function MOSQ_CTRL {
         -u admin -P "strongPass123" @args
 }
 
-# Main client (events + commands, no $CONTROL)
+# Main client (events + commands + payment_received, no $CONTROL)
 MOSQ_CTRL dynsec createClient laundry-stats "ВАШ_MQTT_PASSWORD"
 MOSQ_CTRL dynsec createRole stats-role
 MOSQ_CTRL dynsec addRoleACL stats-role subscribePattern 'laundry/+/events' allow
+MOSQ_CTRL dynsec addRoleACL stats-role publishClientSend 'laundry/+/events' allow
 MOSQ_CTRL dynsec addRoleACL stats-role publishClientSend 'laundry/+/commands' allow
 MOSQ_CTRL dynsec addClientRole laundry-stats stats-role
 
@@ -292,11 +319,9 @@ MOSQ_CTRL dynsec addClientRole provisioner provisioner-role
 
 > Use **single quotes** in PowerShell for `$CONTROL/...`. In bash, escape as `\$CONTROL/...`.
 
-> `subscribeLiteral` — for exact topics (no `+`/`#`); `subscribePattern` — for wildcards.
+> `laundry-stats` **must not** have `$CONTROL` rights. Otherwise the plugin disconnects it when policies change. It **must** have `publishClientSend` on `laundry/+/events` — `laundry-stats` publishes `payment_received` (machines have no payment modules, so the terminal is the source of truth for payment).
 
-> `laundry-stats` must **not** have `$CONTROL` rights. Otherwise the plugin disconnects it when policies change, and events/commands stop.
-
-### Step 8. Create the first administrator
+### Step 9. Create the first administrator
 
 ```bash
 ADMIN_KEY=$(grep '^ADMIN_REGISTRATION_KEY=' .env | cut -d= -f2-)
@@ -307,7 +332,7 @@ curl -X POST http://localhost:8080/auth/register \
   -d '{"username":"admin","password":"strongPass123","role":"admin"}'
 ```
 
-### Step 9. Verify login and cookie
+### Step 10. Verify login and cookie
 
 ```bash
 curl -i -c cookies.txt -X POST http://localhost:8080/auth/login \
@@ -324,12 +349,12 @@ Set-Cookie: csrf_token=...; SameSite=Lax; Path=/
 
 Body: `{"ok":true,"expires_in":43200}`.
 
-### Step 10. Create a machine via web UI
+### Step 11. Create a machine via web UI
 
-Open `http://localhost:8080/machines` and add a machine (e.g. `washer-01`). On `POST /api/machines`:
+Open `http://localhost:8080/machines` and add a machine (e.g. `w6`). On `POST /api/machines`:
 
 1. Password (12–15 chars) is generated and encrypted with `SECRET_KEY` (AES-256-GCM).
-2. Machine is inserted into `machines` with `mqtt_password_encrypted`.
+2. Machine is inserted into `machines` with `mqtt_password_encrypted`, `status = 'free'`.
 3. **`provisioner`** publishes `createClient`, `createRole`, two `addRoleACL`, `addClientRole` to `$CONTROL/dynamic-security/v1`, each with `correlationData`, waiting for the reply on `$CONTROL/dynamic-security/v1/response`.
 4. Returns the generated MQTT password (shown in the UI and stored encrypted).
 
@@ -337,7 +362,53 @@ If any provisioning step fails, the machine is removed from the DB and the API r
 
 > Password is visible in the «Пароль» column of the machines table (decrypted on `GET /api/machines`). It can be copied via the 📋 button. If `SECRET_KEY` is lost, stored passwords cannot be decrypted.
 
-### Step 11. Verify
+### Step 12. Configure the ESP32 emulator
+
+After creating `w6`, copy its password from the UI and put it into `.env`:
+
+```env
+EMULATOR_MACHINE_ID=w6
+EMULATOR_MACHINE_PASSWORD=<пароль w6>
+CYCLE_DURATION_SEC=10
+```
+
+Then recreate the emulator:
+
+```powershell
+docker compose up -d --force-recreate esp32-emulator
+docker compose logs -f esp32-emulator
+```
+
+Expected: `ESP32 emulator started machine=w6 commands=laundry/w6/commands events=laundry/w6/events`.
+
+### Step 13. Open the kiosk
+
+Open `http://localhost:8081/kiosk` (not `:8080`). The kiosk shows free machines. The kiosk API is authenticated by `X-Kiosk-Token` (from `frontend/.env`).
+
+> `/kiosk` is **only** on `:8081`. On `:8080`, `/kiosk` is not served — the admin router redirects to `/` (dashboard).
+
+### Step 14. Verify the full cycle (payment → start → events → stats)
+
+1. In the kiosk, click a free machine (`w6`). The machine becomes `busy` and the order is `pending`.
+2. Click «Оплатить» in the kiosk — an emulator page opens.
+3. On the emulator page, click «Оплатить» (or «Отказать»).
+   - **«Оплатить»**: `emulator_webhook` marks the order `paid`, publishes `payment_received` and `start`; the emulator publishes `cycle_started`/`cycle_finished`; the machine becomes `free` on `cycle_finished`.
+   - **«Отказать»**: `emulator_webhook` releases the machine and marks the order `failed`; no `start`, no events.
+4. Check logs:
+   ```powershell
+   docker compose logs app --tail 20 | Select-String "published start|payment_received"
+   ```
+5. Check the DB:
+   ```powershell
+   docker compose exec postgres psql -U laundry -d laundry -c "
+   SELECT machine_id, event_type, amount_rub, ts
+   FROM machine_events WHERE machine_id = 'w6'
+   ORDER BY received_at DESC LIMIT 5;"
+   ```
+   Expected: `payment_received`, `cycle_started`, `cycle_finished`.
+6. Check the dashboard (`http://localhost:8080/`): `cycles` for `w6` increased by 1, `revenue_rub` increased by the order amount.
+
+### Step 15. Verify everything works
 
 ```bash
 curl -s http://localhost:8080/health
@@ -353,7 +424,7 @@ SELECT jobname, schedule, active FROM cron.job WHERE jobname = 'partman-maintena
 curl -s http://localhost:8080/metrics | grep -E 'axum_http_requests_total|mqtt_connected'
 ```
 
-### Step 12. Send a test MQTT event
+### Step 16. Send a test MQTT event
 
 **Option A: machine credentials** (visible in the UI)
 
@@ -415,7 +486,7 @@ MOSQ_CTRL dynsec deleteClient test-publisher
 MOSQ_CTRL dynsec deleteRole test-publisher-role
 ```
 
-### Step 13. Verify ACL isolation
+### Step 17. Verify ACL isolation
 
 ```bash
 MSYS_NO_PATHCONV=1 docker run --rm \
@@ -433,37 +504,94 @@ The broker rejects the publish. The event does **not** appear in the DB.
 
 ## Web interface
 
-`http://localhost:8080/` — Vue 3 SPA.
+
+### Admin SPA (`:8080`)
+
+`http://localhost:8080/` — Vue 3 SPA (served by axum from `dist`).
 
 - `/login` — login form (sets httpOnly cookie).
 - `/` — dashboard with daily cycles chart.
 - `/machines` — machine directory:
-  - **Add** a machine: generates MQTT password (12–15 chars), encrypts it, provisions MQTT user/role/ACL, returns the password.
-  - **Password column**: shows the decrypted password for each machine, with a 📋 copy button.
-  - **Edit** kind and location (only for active machines).
+  - **Add** a machine: generates MQTT password, encrypts it, provisions MQTT user/role/ACL, returns the password.
+  - **Password column**: decrypted password, with a 📋 copy button.
+  - **Edit** kind and location.
   - **Archive** / **Restore** — hides a machine without deleting history.
-  - **Delete** — only if the machine has no history.
+  - **Delete** — only if no history.
   - Toggle «Show archived».
 
+### Kiosk SPA (`:8081`)
+
+`http://localhost:8081/kiosk` — Vue 3 module (`frontend/src/kiosk/`), served by Nginx from `dist-kiosk`.
+
+- **Machines step**: list of machines with `status` (`free`/`busy`), updated by polling every 5 seconds while on this step. Busy machines are disabled.
+- **Payment step**: shows machine and amount; «Оплатить» creates the order; «Отменить» cancels the order and releases the machine.
+- **Result step**:
+  - `pending` — link to the emulator page + «Отменить заказ».
+  - `paid` — «Загрузите бельё…» + «Готово».
+  - `failed` — «Оплата не прошла» + auto-redirect to machines after 3 seconds + «Вернуться сейчас».
+
+**Token setup (required):**
+
+The kiosk token must be present in **two places** and the values must match:
+
+1. **Root `.env`** — for the backend (`AppState.kiosk_token`): `KIOSK_TOKEN=<long-random-string>`.
+2. **`frontend/.env`** — for the frontend (Vite embeds it at build time): `VITE_KIOSK_TOKEN=<long-random-string>`.
+
+Vite only exposes variables prefixed with `VITE_`, so `KIOSK_TOKEN` from the root `.env` is **not** visible to the frontend.
+
 ### Development mode
+
+**Admin frontend (Vite dev server with HMR):**
 
 ```bash
 # Terminal 1: backend
 cargo run
 
-# Terminal 2: frontend
+# Terminal 2: admin frontend
 cd frontend
 npm install
 npm run dev
 # http://localhost:5173 — Vite proxies API to :8080
 ```
 
-### Production build
+> **Note:** `cargo run` expects `WEB_DIST_DIR` to point to a built admin SPA. For local dev without Docker, set `WEB_DIST_DIR=./frontend/dist` in `.env` and run `npm run build` in `frontend/` once, or use `docker compose up -d --build app` instead.
+
+**Kiosk frontend (separate Vite config):**
 
 ```bash
-docker compose up -d --build
-# http://localhost:8080
+cd frontend
+npx vite --config vite.kiosk.config.js
+# http://localhost:5174 — kiosk SPA, proxies /api/kiosk to :8080
 ```
+
+> The kiosk is a separate Vite entry (`kiosk.html` + `src/kiosk/main.js`). It is **not** served by the admin `vite.config.js`.
+
+## Events
+
+`machine_events` stores five event types. The `type` field in the JSON payload must exactly match one of these values (typos like `payment_recieved` are rejected with `unknown variant`).
+
+| Type | Required fields | Affects `cycles` | Affects `revenue_rub` | Updates `machine_last_seen` | Releases machine |
+|---|---|---|---|---|---|
+| `cycle_started` | `machine_id`, `ts`, optional `program_code` | no | no | yes | no |
+| `cycle_finished` | `machine_id`, `ts`, `duration_sec` | **yes** | no | yes | **yes** |
+| `cycle_failed` | `machine_id`, `ts`, `reason` | no | no | yes | **yes** |
+| `payment_received` | `machine_id`, `ts`, `amount_rub` | no | **yes** | yes | no |
+| `heartbeat` | `machine_id`, `ts` | no | no | yes | no |
+
+`event_id` is optional; if omitted, the server generates a UUID v4. If provided, `(event_id, ts)` is used for idempotency (`ON CONFLICT DO NOTHING`). For `payment_received`, `laundry-stats` uses a deterministic UUID v5 from `order.id` so repeated webhooks do not create duplicates.
+
+`ts` is validated: not more than **1 hour in the future**, not older than **30 days**.
+
+## Payment (emulator)
+
+The kiosk uses an **emulator** of a payment provider (no real acquiring). Flow:
+
+1. `POST /api/kiosk/order` → order `pending`, `payment_id = emu-<uuid>`, `qr_url = /emulator/pay/<payment_id>`.
+2. Kiosk opens the emulator page (`/emulator/pay/{payment_id}`).
+3. On «Оплатить»: `POST /emulator/webhook` with `status: "paid"` → `mark_order_paid_by_payment_id` → publish `payment_received` and `start` → emulator publishes `cycle_started`/`cycle_finished`.
+4. On «Отказать»: `POST /emulator/webhook` with `status: "failed"` → `release_machine` + `mark_order_failed` → no `start`, no events.
+
+The emulator page calls `window.close()` after the webhook, so the tab opened via `target="_blank"` closes itself.
 
 ## Day-to-day operations
 
@@ -472,8 +600,16 @@ docker compose up -d --build
 git pull
 docker compose up -d --build
 
+# Rebuild only app (Rust + admin SPA)
+docker compose up -d --build app
+
+# Rebuild only kiosk (kiosk SPA)
+docker compose build --no-cache kiosk
+docker compose up -d --force-recreate kiosk
+
 # Logs
 docker compose logs -f app
+docker compose logs -f kiosk
 docker compose logs -f mosquitto
 docker compose logs -f postgres
 
@@ -497,10 +633,10 @@ Old tokens become invalid — all users must log in again.
 ### Rotate a machine's MQTT password
 
 ```powershell
-MOSQ_CTRL dynsec setClientPassword washer-01 "new-password"
+MOSQ_CTRL dynsec setClientPassword w6 "new-password"
 ```
 
-Then update `machines.mqtt_password_encrypted` in the DB manually (or add a dedicated endpoint), because the stored ciphertext is now out of sync with Mosquitto.
+Then update `machines.mqtt_password_encrypted` in the DB manually (or add a dedicated endpoint), and update `EMULATOR_MACHINE_PASSWORD` in `.env`, then `docker compose up -d --force-recreate esp32-emulator`.
 
 ### Rotate the `provisioner` password
 
@@ -512,33 +648,7 @@ Then update `MQTT_PROVISIONER_PASSWORD` in `.env` and restart `app`.
 
 ### Rotate `SECRET_KEY`
 
-`SECRET_KEY` encrypts machine passwords in the DB. Rotating it **invalidates all stored passwords** — they cannot be decrypted with the new key. To rotate without data loss, you would need to decrypt with the old key and re-encrypt with the new one (not implemented). For local development, it's safe to rotate and re-create machines.
-
-## Events
-
-`machine_events` stores five event types. The `type` field in the JSON payload must exactly match one of these values (typos like `payment_recieved` are rejected with `unknown variant`).
-
-| Type | Required fields | Affects `cycles` | Affects `revenue_rub` | Updates `machine_last_seen` |
-|---|---|---|---|---|
-| `cycle_started` | `machine_id`, `ts`, optional `program_code` | no | no | yes |
-| `cycle_finished` | `machine_id`, `ts`, `duration_sec` | **yes** | no | yes |
-| `cycle_failed` | `machine_id`, `ts`, `reason` | no | no | yes |
-| `payment_received` | `machine_id`, `ts`, `amount_rub` | no | **yes** | yes |
-| `heartbeat` | `machine_id`, `ts` | no | no | yes |
-
-`event_id` is optional; if omitted, the server generates a UUID v4. If provided, `(event_id, ts)` is used for idempotency (`ON CONFLICT DO NOTHING`).
-
-`ts` is validated: not more than **1 hour in the future**, not older than **30 days**.
-
-Examples:
-
-```json
-{"type":"cycle_started","event_id":"550e8400-e29b-41d4-a716-446655440000","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z","program_code":"cotton-40"}
-{"type":"cycle_finished","event_id":"550e8400-e29b-41d4-a716-446655440001","machine_id":"washer-01","ts":"2026-10-28T12:30:00Z","duration_sec":1800}
-{"type":"cycle_failed","event_id":"550e8400-e29b-41d4-a716-446655440002","machine_id":"washer-01","ts":"2026-10-28T12:30:00Z","reason":"drain error"}
-{"type":"payment_received","event_id":"550e8400-e29b-41d4-a716-446655440003","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z","amount_rub":300.0}
-{"type":"heartbeat","event_id":"550e8400-e29b-41d4-a716-446655440004","machine_id":"washer-01","ts":"2026-10-28T12:00:00Z"}
-```
+`SECRET_KEY` encrypts machine passwords in the DB. Rotating it **invalidates all stored passwords**. For local development, it's safe to rotate and re-create machines.
 
 ## Monitoring
 
@@ -573,36 +683,43 @@ scrape_configs:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `app` panics: `SECRET_KEY must be 32 bytes: [...]` | `SECRET_KEY` decodes to ≠32 bytes (e.g. generated with `-base64 48`) | Generate with `openssl rand -base64 32` (44 chars, ends with `=`) |
-| `invalid RSA private key` | Key is not PEM/PKCS#8 | Regenerate (Step 4) |
+| `app` panics: `SECRET_KEY must be 32 bytes` | `SECRET_KEY` decodes to ≠32 bytes | Generate with `openssl rand -base64 32` (44 chars, ends with `=`) |
+| `invalid RSA private key` | Key is not PEM/PKCS#8 | Regenerate (Step 5) |
 | `migrate` → `schema "partman" does not exist` | Migration order broken | `20261018_*` must run first; reset with `docker compose down -v` |
 | `migrate` → `Unable to find given parent table` | `machine_events` not created before `create_parent()` | `init_partitioned_events` must have a **lower version** than `register_partman` |
 | `migrate` → `migration 20261025 was previously applied but has been modified` | An already-applied migration file was edited | Do not edit applied migrations; create a new one with a higher version. For local dev: `docker compose down -v` |
 | `migrate` → `MQTT_USERNAME must be set` | `Config::from_env()` called before `migrate` check | Move the `if args[1] == "migrate"` block before `Config::from_env()` |
-| `mosquitto_ctrl dynsec init` → `Empty password` | Interactive prompt lost input | Pass password as an argument (Step 5.1) |
+| `mosquitto_ctrl dynsec init` → `Empty password` | Interactive prompt lost input | Pass password as an argument (Step 6.1) |
 | `mosquitto_ctrl dynsec init` → `File exists` | File already present | Remove `dynamic-security.json` or skip `init` |
-| `mosquitto_ctrl` → `Not authorized` | `dynamic-security.json` not writable, or conflicting directives | Recreate via `docker run --user mosquitto` (Step 5.1); remove `password_file`/`acl_file`/`per_listener_settings` |
-| ACL shows `\/dynamic-security/...` | Shell expanded `$CONTROL` | Use **single quotes** in PowerShell, `\$CONTROL` in bash (Step 7) |
+| `mosquitto_ctrl` → `Not authorized` | `dynamic-security.json` not writable, or conflicting directives | Recreate via `docker run --user mosquitto` (Step 6.1); remove `password_file`/`acl_file`/`per_listener_settings` |
+| ACL shows `\/dynamic-security/...` | Shell expanded `$CONTROL` | Use **single quotes** in PowerShell, `\$CONTROL` in bash (Step 8) |
 | `app` → `NotAuthorized` on connect | Wrong `MQTT_USERNAME` or missing ACL | Set `MQTT_USERNAME=laundry-stats`; check `stats-role` |
-| `app` → `ConnectionAborted` during machine creation | `laundry-stats` had `$CONTROL` rights, plugin disconnected it | Remove `$CONTROL` from `stats-role`; use `provisioner` (Step 7) |
+| `app` → `ConnectionAborted` during machine creation | `laundry-stats` had `$CONTROL` rights, plugin disconnected it | Remove `$CONTROL` from `stats-role`; use `provisioner` (Step 8) |
 | `POST /api/machines` → `timeout` | `provisioner` not receiving reply | Ensure `provisioner-role` has `subscribeLiteral` + `publishClientReceive` on `$CONTROL/.../response`; ensure `prov_tx` in `AppState` is the same channel as in `provisioner_loop` |
+| `POST /api/machines` → `Client already exists` | Leftover from previous timeout | `MOSQ_CTRL dynsec deleteClient <id>`, `MOSQ_CTRL dynsec deleteRole role-<id>` |
 | `POST /api/machines` → `net::ERR_EMPTY_RESPONSE` | Panic in handler (often `SECRET_KEY` or missing column) | Check `docker compose logs app` for `panicked at`; fix the cause |
 | Password column shows `—` for new machines | `mqtt_password` not returned by `GET /api/machines`, or template missing `<td>` | Check DevTools → Network → Response for `mqtt_password`; check `MachinesView.vue` has `<td>` for password |
+| Kiosk shows `/login?redirect=/` on `:8081/kiosk` | `kiosk.html` references admin `main.js` (or Nginx serves `index.html`) | In `frontend/kiosk.html`, use `<script src="/src/kiosk/main.js">`; in `nginx.kiosk.conf`, `index kiosk.html` and `try_files ... /kiosk.html`; `Dockerfile.kiosk` must `COPY --from=builder /web/dist-kiosk` |
+| Kiosk shows `Welcome to nginx` | `dist-kiosk` not copied | `Dockerfile.kiosk` must `COPY --from=builder /web/dist-kiosk /usr/share/nginx/html`; rebuild `--no-cache kiosk` |
+| Kiosk click on free machine does nothing | `GET /api/kiosk/machines` has no `status`, or `@select` not wired | `kiosk.rs list_machines` must return `status`; `KioskApp.vue` must `@select="chooseMachine"`; `useKiosk.chooseMachine` must set `step = 'payment'` |
+| Machine stays `busy` after cycle | `cycle_finished` not inserted, or `insert_event` not releasing | `insert_event` must `UPDATE machines SET status = 'free' WHERE id = $1 AND status = 'busy'` on `cycle_finished`/`cycle_failed`; kiosk polls machines every 5s |
+| `mqtt` → `parse failed error=UUID parsing failed: found 'p' at 0` | `payment_received` published with `event_id: "payment-..."` (string) | Use `Uuid::new_v5(&Uuid::NAMESPACE_OID, order.id.to_string().as_bytes()).to_string()` |
 | `mosquitto_pub` → `Bad file descriptor` | Git Bash + Docker stdio | Use PowerShell for `docker run` |
 | `docker compose exec` hangs | Git Bash MinTTY TTY | Use PowerShell |
 | `/readyz` → 503 | `pg_cron` did not run maintenance | Check `cron.job`, Postgres logs |
 | `insert_event` → FK violation | Machine not in `machines` | Add via web UI or SQL |
-| `revenue_rub` = 0 | No `payment_received` events | Send `{"type":"payment_received",...,"amount_rub":300.0}` |
-| `unknown variant` in `type` | Typo (e.g. `payment_recieved`) | Use `cycle_started`, `cycle_finished`, `cycle_failed`, `payment_received`, `heartbeat` |
+| `revenue_rub` = 0 | No `payment_received` events | `laundry-stats` publishes `payment_received` on `paid` (Step 8 ACL: `publishClientSend` on `laundry/+/events` for `stats-role`) |
+| `unknown variant` in `type` | Typo (e.g. `payment_recieved`) | Use exact enum names: `cycle_started`, `cycle_finished`, `cycle_failed`, `payment_received`, `heartbeat` |
 
 ## Project structure
 
 ```
 .
 ├── Cargo.toml
-├── Dockerfile                 # Rust app + Vue frontend
+├── Dockerfile                 # Rust app + admin SPA (dist)
 ├── Dockerfile.postgres        # PostgreSQL + pg_cron + pg_partman
 ├── Dockerfile.mosquitto       # Mosquitto + config (Dynamic Security)
+├── Dockerfile.kiosk           # Nginx + kiosk SPA (dist-kiosk)
 ├── docker-compose.yml
 ├── .env.example
 ├── README.md
@@ -611,25 +728,4 @@ scrape_configs:
 │   ├── config/
 │   │   ├── mosquitto.conf
 │   │   └── dynamic-security.json  # Managed by the plugin
-│   └── certs/                 # do not commit *.key
-├── migrations/
-│   ├── 20261018_init_partman_extension.sql
-│   ├── 20261019_init_machines.sql
-│   ├── 20261020_init_users.sql
-│   ├── 20261021_init_partitioned_events.sql
-│   ├── 20261022_register_partman.sql
-│   ├── 20261023_schedule_maintenance.sql
-│   ├── 20261024_init_machine_last_seen.sql
-│   ├── 20261025_add_machine_archived_at.sql
-│   └── 20261026_add_machine_password.sql
-├── frontend/                  # Vue 3 SPA
-└── src/
-    ├── main.rs
-    ├── config.rs
-    ├── models.rs
-    ├── db.rs
-    ├── auth.rs
-    ├── mqtt.rs
-    ├── stats.rs
-    └── http.rs
-```
+│   └── certs/                 #
