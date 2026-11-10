@@ -21,6 +21,13 @@ FROM rust:1.90-bookworm AS builder
 
 WORKDIR /app
 
+# libudev-dev нужен для сборки serialport (зависимость cashcode).
+# pkg-config — чтобы serialport нашёл libudev через pkg-config.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libudev-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
 # Кэшируем зависимости: копируем манифесты и «пустой» main.rs
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release
@@ -42,6 +49,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    libudev1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
