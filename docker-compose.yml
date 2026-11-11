@@ -75,7 +75,6 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       WEB_DIST_DIR: /app/frontend/dist
       CASHCODE_WEB_URL: ${CASHCODE_WEB_URL:-http://192.168.2.143:3000}
-      CASHCODE_MACHINE_ID: ${CASHCODE_MACHINE_ID:-w1}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
