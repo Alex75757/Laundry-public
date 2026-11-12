@@ -57,6 +57,9 @@ WORKDIR /app
 # Бинарник приложения
 COPY --from=builder /app/target/release/laundry-stats .
 
+# Миграции SQLx (migrate ищет ./migrations относительно WORKDIR /app)
+COPY migrations/ ./migrations/
+
 # Собранный Vue SPA (axum раздаёт его через ServeDir)
 COPY --from=frontend-builder /web/dist ./frontend/dist
 
