@@ -110,7 +110,7 @@ services:
         condition: service_healthy
     ports:
       - "8081:80"
-    restart: unless-stopped
+    restart: always
   esp32-emulator-w1:
     build: ./emulator
     container_name: laundry-esp32-emulator-w1
@@ -179,6 +179,29 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
+    networks:
+      - default
+  cashcode:
+      image: ghcr.io/Alex75757/cashcode-service:${CASHCODE_TAG:-latest}
+      container_name: laundry-cashcode
+      restart: unless-stopped
+      environment:
+        # добавьте переменные, если сервису они нужны (порт, настройки последовательного порта и т.д.)
+        - SERIAL_PORT=/dev/ttyS0
+      devices:
+        - /dev/ttyS0:/dev/ttyS0   # замените на фактическое устройство купюроприёмника
+      networks:
+        - default
+      # порты наружу не публикуем — доступ только изнутри сети Docker
+
+  printer:
+    image: ghcr.io/Alex75757/printer-service:${PRINTER_TAG:-latest}
+    container_name: laundry-printer
+    restart: unless-stopped
+    environment:
+      - PRINTER_DEVICE=/dev/ttyUSB0   # или /dev/usb/lp0, зависит от подключения
+    devices:
+      - /dev/ttyUSB0:/dev/ttyUSB0     # замените на фактическое устройство принтера
     networks:
       - default
 volumes:
