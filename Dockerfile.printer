@@ -1,0 +1,47 @@
+# --- Этап 1: Сборка ---
+FROM rust:1.90-slim AS builder
+WORKDIR /app
+
+# pkg-config на всякий случай (libudev-sys отключён, но другие крейты могут требовать)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+# 1. Копируем манифесты отдельного крейта
+COPY printer-service/Cargo.toml printer-service/Cargo.toml
+COPY printer-service/Cargo.lock printer-service/Cargo.lock
+
+# 2. Заглушка для кэша зависимостей
+RUN mkdir -p printer-service/src \
+    && echo "fn main() {}" > printer-service/src/main.rs \
+    && cargo build --release --manifest-path printer-service/Cargo.toml
+
+# 3. Реальный код
+COPY printer-service/src printer-service/src
+RUN touch printer-service/src/main.rs \
+    && cargo build --release --manifest-path printer-service/Cargo.toml
+
+# --- Этап 2: Рантайм ---
+FROM debian:bookworm-slim
+
+# libudev1 может понадобиться в рантайме, libusb-1.0-0 — для USB-принтера
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libudev1 \
+    libusb-1.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Пользователь UID 1000 + группа dialout (доступ к /dev/ttyUSB0)
+RUN groupadd -g 1000 appuser \
+    && useradd -u 1000 -g appuser -m appuser \
+    && (groupadd -r dialout 2>/dev/null || true) \
+    && usermod -aG dialout appuser
+
+WORKDIR /app
+
+# Бинарник лежит в printer-service/target/release/ (свой target у отдельного крейта)
+COPY --from=builder /app/printer-service/target/release/laundry-printer /usr/local/bin/laundry-printer
+RUN chmod +x /usr/local/bin/laundry-printer
+
+USER appuser
+CMD ["laundry-printer"]

@@ -44,11 +44,28 @@ async fn health() -> Json<serde_json::Value> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    // Инициализация логов (RUST_LOG=info по умолчанию)
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
 
-    // ── Хардкод для Windows-теста (COM3, 115200, HW flow) ──
-    let port_name = "COM3";
-    let printer = Printer::open(port_name)?;
+    // ── Порт принтера из env (Linux: /dev/ttyUSB0, Windows: COM3) ──
+    let port_name = std::env::var("PRINTER_PORT").unwrap_or_else(|_| {
+        // Фолбэк для обратной совместимости
+        if cfg!(windows) { "COM3".to_string() } else { "/dev/ttyUSB0".to_string() }
+    });
+
+    let printer = Printer::open(&port_name).map_err(|e| {
+        tracing::error!(
+            port = %port_name,
+            error = %e,
+            "failed to open printer port — check that the device is passed into the container (devices: in docker-compose.yml) and that the user is in the dialout group"
+        );
+        e
+    })?;
     tracing::info!(
         port = %port_name,
         baud = 115_200,
@@ -64,9 +81,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(health))
         .with_state(state);
 
-    // ── Хардкод: 0.0.0.0:3001 (чтобы app в Docker видел) ──
-    let addr = "0.0.0.0:3001";
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    // ── Адрес HTTP-сервера из env (в Docker: 0.0.0.0:3001) ──
+    let addr = std::env::var("PRINTER_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string());
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("laundry-printer listening on {}", addr);
 
     axum::serve(listener, app).await?;

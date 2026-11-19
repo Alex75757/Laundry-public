@@ -14,7 +14,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release
 
-COPY . .
+# 2. Явно копируем всё, что нужно макросам на этапе компиляции
+COPY migrations ./migrations
+COPY emulator ./emulator
+COPY src ./src
+# если есть другие папки/файлы, нужные при компиляции (например, frontend/dist для include_dir), добавьте их
 
 RUN touch src/main.rs && cargo build --release
 
