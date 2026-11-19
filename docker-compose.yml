@@ -181,29 +181,41 @@ services:
       - prometheus
     networks:
       - default
-  cashcode:
-      image: ghcr.io/Alex75757/cashcode-service:${CASHCODE_TAG:-latest}
-      container_name: laundry-cashcode
-      restart: unless-stopped
-      environment:
-        # добавьте переменные, если сервису они нужны (порт, настройки последовательного порта и т.д.)
-        - SERIAL_PORT=/dev/ttyS0
-      devices:
-        - /dev/ttyS0:/dev/ttyS0   # замените на фактическое устройство купюроприёмника
-      networks:
-        - default
-      # порты наружу не публикуем — доступ только изнутри сети Docker
-
-  printer:
-    image: ghcr.io/Alex75757/printer-service:${PRINTER_TAG:-latest}
-    container_name: laundry-printer
+# Сервис купюроприёмника (внутренний)
+  cashcode-service:
+    build:
+      context: ./cashcode-service  # путь к папке с проектом
+      dockerfile: Dockerfile.cashcode      
+    container_name: laundry-cashcode
     restart: unless-stopped
+    # Порты наружу НЕ публикуем, доступ только внутри сети Docker
     environment:
-      - PRINTER_DEVICE=/dev/ttyUSB0   # или /dev/usb/lp0, зависит от подключения
+      # Здесь можно переопределить настройки, если код это поддерживает
+      - SERIAL_PORT=/dev/ttyS0
     devices:
-      - /dev/ttyUSB0:/dev/ttyUSB0     # замените на фактическое устройство принтера
+      # Проброс реального устройства купюроприёмника
+      - /dev/ttyS0:/dev/ttyS0
     networks:
       - default
+    depends_on:
+      - app  # если сервис должен стартовать после основного приложения
+
+  # Сервис принтера (внутренний)
+  printer-service:
+    build:
+      context: ./printer-service
+    container_name: laundry-printer
+    restart: unless-stopped
+    # Порты наружу НЕ публикуем
+    environment:
+      - PRINTER_DEVICE=/dev/ttyUSB0
+    devices:
+      # Проброс реального устройства принтера
+      - /dev/ttyUSB0:/dev/ttyUSB0
+    networks:
+      - default
+    depends_on:
+      - app
 volumes:
   postgres_data:
   prometheus_data:
