@@ -1,5 +1,6 @@
 services:
   postgres:
+    image: ghcr.io/alex75757/laundry-llm/postgres:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.postgres
@@ -24,6 +25,7 @@ services:
     restart: unless-stopped
 
   mosquitto:
+    image: ghcr.io/alex75757/laundry-llm/mosquitto:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.mosquitto
@@ -36,6 +38,7 @@ services:
     restart: unless-stopped
 
   migrate:
+    image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
     build: .
     container_name: laundry-migrate
     command: ["./laundry-stats", "migrate"]
@@ -48,6 +51,7 @@ services:
     restart: "no"
 
   app:
+    image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
     build: .
     container_name: laundry-stats
     depends_on:
@@ -90,6 +94,7 @@ services:
       start_period: 10s
     restart: unless-stopped
   admin:
+    image: ghcr.io/alex75757/laundry-llm/admin:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.admin
@@ -101,6 +106,7 @@ services:
       - "8080:80"     # ← админка (Nginx) на :8080
     restart: unless-stopped
   kiosk:
+    image: ghcr.io/alex75757/laundry-llm/kiosk:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.kiosk
@@ -112,6 +118,7 @@ services:
       - "8081:80"
     restart: always
   esp32-emulator-w1:
+    image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: laundry-esp32-emulator-w1
     restart: unless-stopped
@@ -131,6 +138,7 @@ services:
 
   # Новый эмулятор для w6
   esp32-emulator-w6:
+    image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: laundry-esp32-emulator-w6
     restart: unless-stopped
@@ -183,6 +191,7 @@ services:
       - default
 # Сервис купюроприёмника (внутренний)
   cashcode-service:
+    image: ghcr.io/alex75757/laundry-llm/cashcode:${IMAGE_TAG:-latest}
     build:
       context: . 
       dockerfile: Dockerfile.cashcode      
@@ -202,6 +211,7 @@ services:
 
   # Сервис принтера (внутренний)
   printer-service:
+    image: ghcr.io/alex75757/laundry-llm/printer:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.printer
