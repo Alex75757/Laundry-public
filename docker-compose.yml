@@ -206,8 +206,8 @@ services:
       - /dev/ttyS0:/dev/ttyS0
     networks:
       - default
-    depends_on:
-      - app  # если сервис должен стартовать после основного приложения
+    # depends_on:
+      # - app  # если сервис должен стартовать после основного приложения
 
   # Сервис принтера (внутренний)
   printer-service:
