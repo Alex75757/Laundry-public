@@ -157,6 +157,7 @@ services:
       - default
   prometheus:
     image: prom/prometheus:v2.55.1
+    pull_policy: never
     container_name: laundry-prometheus
     restart: unless-stopped
     volumes:
@@ -175,6 +176,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.3.0
+    pull_policy: never
     container_name: laundry-grafana
     restart: unless-stopped
     environment:
