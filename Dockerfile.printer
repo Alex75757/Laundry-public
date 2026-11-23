@@ -24,6 +24,7 @@ RUN touch printer-service/src/main.rs \
 # --- Этап 2: Рантайм ---
 FROM debian:bookworm-slim
 
+
 # libudev1 может понадобиться в рантайме, libusb-1.0-0 — для USB-принтера
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
