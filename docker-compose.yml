@@ -203,10 +203,10 @@ services:
     # Порты наружу НЕ публикуем, доступ только внутри сети Docker
     environment:
       # Здесь можно переопределить настройки, если код это поддерживает
-      - SERIAL_PORT=/dev/ttyS0
+      - SERIAL_PORT=/dev/ttyS4
     devices:
       # Проброс реального устройства купюроприёмника
-      - /dev/ttyS0:/dev/ttyS0
+      - /dev/ttyS0:/dev/ttyS4
     networks:
       - default
     # depends_on:
@@ -220,12 +220,12 @@ services:
       dockerfile: Dockerfile.printer
     container_name: laundry-printer
     devices:
-         - "${PRINTER_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
+         - "${PRINTER_DEVICE:-/dev/ttyS5}:/dev/ttyS5"
     group_add:
       - dialout
     environment:
       - RUST_LOG=info
-      - PRINTER_PORT=/dev/ttyUSB0
+      - PRINTER_PORT=/dev/ttyS5
       - PRINTER_ADDR=0.0.0.0:3001
     ports:
       - "3001:3001"            # чтобы app мог обращаться к printer по http://printer:3001
