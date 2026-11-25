@@ -23,6 +23,8 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+    networks:
+      - laundry-net
 
   mosquitto:
     image: ghcr.io/alex75757/laundry-llm/mosquitto:${IMAGE_TAG:-latest}
@@ -32,10 +34,12 @@ services:
     container_name: laundry-mosquitto
     volumes:
       - mosquitto_config:/mosquitto/config
-      - mosquitto_certs:/mosquitto/certs:ro
+      - mosquitto_certs:/mosquitto/certs
     ports:
-       - "127.0.0.1:${MQTT_PORT:-8883}:8883"
+      - "127.0.0.1:${MQTT_PORT:-8883}:8883"
     restart: unless-stopped
+    networks:
+      - laundry-net
 
   migrate:
     image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
@@ -49,6 +53,8 @@ services:
       postgres:
         condition: service_healthy
     restart: "no"
+    networks:
+      - laundry-net
 
   app:
     image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
@@ -77,15 +83,13 @@ services:
       JWT_PRIVATE_KEY_PATH: ${JWT_PRIVATE_KEY_PATH:-/app/keys/jwt_private.pem}
       JWT_PUBLIC_KEY_PATH: ${JWT_PUBLIC_KEY_PATH:-/app/keys/jwt_public.pem}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-      CASHCODE_WEB_URL: ${CASHCODE_WEB_URL:-http://192.168.2.143:3000}
-      LAUNDRY_PRINTER_URL: ${LAUNDRY_PRINTER_URL:-http://192.168.2.143:3001}
+      CASHCODE_WEB_URL: ${CASHCODE_WEB_URL:-http://cashcode:3000}
+      LAUNDRY_PRINTER_URL: ${LAUNDRY_PRINTER_URL:-http://printer:3001}
       COMPANY_NAME: ${COMPANY_NAME:-Laundry}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
-    # ports:
-     # для отладки: "127.0.0.1:8082:8080" (не конфликтует с admin 8080)
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/readyz"]
       interval: 30s
@@ -93,6 +97,9 @@ services:
       retries: 3
       start_period: 10s
     restart: unless-stopped
+    networks:
+      - laundry-net
+
   admin:
     image: ghcr.io/alex75757/laundry-llm/admin:${IMAGE_TAG:-latest}
     build:
@@ -103,8 +110,11 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "8080:80"     # ← админка (Nginx) на :8080
+      - "8080:80"
     restart: unless-stopped
+    networks:
+      - laundry-net
+
   kiosk:
     image: ghcr.io/alex75757/laundry-llm/kiosk:${IMAGE_TAG:-latest}
     build:
@@ -117,6 +127,9 @@ services:
     ports:
       - "8081:80"
     restart: always
+    networks:
+      - laundry-net
+
   esp32-emulator-w1:
     image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
@@ -134,9 +147,8 @@ services:
     depends_on:
       - mosquitto
     networks:
-      - default
+      - laundry-net
 
-  # Новый эмулятор для w6
   esp32-emulator-w6:
     image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
@@ -154,7 +166,8 @@ services:
     depends_on:
       - mosquitto
     networks:
-      - default
+      - laundry-net
+
   prometheus:
     image: prom/prometheus:v2.55.1
     pull_policy: never
@@ -172,8 +185,7 @@ services:
     depends_on:
       - app
     networks:
-      - default
-
+      - laundry-net
 
   grafana:
     image: grafana/grafana:11.3.0
@@ -191,28 +203,22 @@ services:
     depends_on:
       - prometheus
     networks:
-      - default
-# Сервис купюроприёмника (внутренний)
+      - laundry-net
+
   cashcode-service:
     image: ghcr.io/alex75757/laundry-llm/cashcode:${IMAGE_TAG:-latest}
     build:
-      context: . 
-      dockerfile: Dockerfile.cashcode      
+      context: .
+      dockerfile: Dockerfile.cashcode
     container_name: laundry-cashcode
     restart: unless-stopped
-    # Порты наружу НЕ публикуем, доступ только внутри сети Docker
     environment:
-      # Здесь можно переопределить настройки, если код это поддерживает
       - SERIAL_PORT=/dev/ttyS4
     devices:
-      # Проброс реального устройства купюроприёмника
-      - /dev/ttyS0:/dev/ttyS4
+      - /dev/ttyS4:/dev/ttyS4
     networks:
-      - default
-    # depends_on:
-      # - app  # если сервис должен стартовать после основного приложения
+      - laundry-net
 
-  # Сервис принтера (внутренний)
   printer-service:
     image: ghcr.io/alex75757/laundry-llm/printer:${IMAGE_TAG:-latest}
     build:
@@ -220,7 +226,7 @@ services:
       dockerfile: Dockerfile.printer
     container_name: laundry-printer
     devices:
-         - "${PRINTER_DEVICE:-/dev/ttyS5}:/dev/ttyS5"
+      - "${PRINTER_DEVICE:-/dev/ttyS4}:/dev/ttyS5"
     group_add:
       - dialout
     environment:
@@ -228,16 +234,21 @@ services:
       - PRINTER_PORT=/dev/ttyS5
       - PRINTER_ADDR=0.0.0.0:3001
     ports:
-      - "3001:3001"            # чтобы app мог обращаться к printer по http://printer:3001
+      - "3001:3001"
     restart: unless-stopped
     networks:
-      - default
+      - laundry-net
+
 volumes:
   postgres_data:
   prometheus_data:
-  prometheus_config:   
+  prometheus_config:
   grafana_data:
-  app_certs:           # ← ca.crt для app и эмуляторов
-  app_keys:            # ← jwt_private.pem / jwt_public.pem для app
-  mosquitto_certs:     # ← ca.crt / server.crt / server.key для Mosquitto
+  app_certs:
+  app_keys:
+  mosquitto_certs:
   mosquitto_config:
+
+networks:
+  laundry-net:
+    driver: bridge
