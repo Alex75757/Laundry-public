@@ -27,7 +27,6 @@ services:
       - laundry-net
 
   mosquitto:
-    image: ghcr.io/alex75757/laundry-llm/mosquitto:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.mosquitto
