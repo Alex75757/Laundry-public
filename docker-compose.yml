@@ -57,7 +57,6 @@ services:
       - laundry-net
 
   app:
-    image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
     build: .
     container_name: laundry-stats
     depends_on:
@@ -101,7 +100,6 @@ services:
       - laundry-net
 
   admin:
-    image: ghcr.io/alex75757/laundry-llm/admin:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.admin
@@ -116,7 +114,6 @@ services:
       - laundry-net
 
   kiosk:
-    image: ghcr.io/alex75757/laundry-llm/kiosk:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.kiosk
@@ -131,7 +128,6 @@ services:
       - laundry-net
 
   esp32-emulator-w1:
-    image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: laundry-esp32-emulator-w1
     restart: unless-stopped
@@ -150,7 +146,6 @@ services:
       - laundry-net
 
   esp32-emulator-w6:
-    image: ghcr.io/alex75757/laundry-llm/emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: laundry-esp32-emulator-w6
     restart: unless-stopped
@@ -206,32 +201,30 @@ services:
       - laundry-net
 
   cashcode-service:
-    image: ghcr.io/alex75757/laundry-llm/cashcode:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.cashcode
     container_name: laundry-cashcode
     restart: unless-stopped
     environment:
-      - SERIAL_PORT=/dev/ttyS4
+      - SERIAL_PORT=/dev/ttyS5
     devices:
-      - /dev/ttyS4:/dev/ttyS4
+      - /dev/ttyS5:/dev/ttyS5
     networks:
       - laundry-net
 
   printer-service:
-    image: ghcr.io/alex75757/laundry-llm/printer:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.printer
     container_name: laundry-printer
     devices:
-      - "${PRINTER_DEVICE:-/dev/ttyS4}:/dev/ttyS5"
+      - "${PRINTER_DEVICE:-/dev/ttyS4}:/dev/ttyS4"
     group_add:
       - dialout
     environment:
       - RUST_LOG=info
-      - PRINTER_PORT=/dev/ttyS5
+      - PRINTER_PORT=/dev/ttyS4
       - PRINTER_ADDR=0.0.0.0:3001
     ports:
       - "3001:3001"
