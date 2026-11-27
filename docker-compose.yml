@@ -221,11 +221,11 @@ services:
       dockerfile: Dockerfile.printer
     container_name: printer
     devices:
-      - "${PRINTER_DEVICE:-/dev/ttyS4}:${PRINTER_DEVICE:-/dev/ttyS4}"
+      - "${PRINTER_PORT:-/dev/ttyS4}:${PRINTER_PORT:-/dev/ttyS4}"
     group_add:
       - dialout
     environment:
-      - PRINTER_PORT=${PRINTER_DEVICE:-/dev/ttyS4}
+      - PRINTER_PORT=${PRINTER_PORT:-/dev/ttyS4}
       - PRINTER_ADDR=0.0.0.0:3001
     ports:
       - "3001:3001"

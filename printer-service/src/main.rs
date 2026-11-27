@@ -6,8 +6,7 @@ use axum::{
     extract::State,
     http::StatusCode,
     routing::{get, post},
-    Json,
-    Router,
+    Json, Router,
 };
 use escpos::{render_receipt, ReceiptRequest};
 use printer::{Printer, SharedPrinter};
@@ -53,10 +52,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     // ── Порт принтера из env (Linux: /dev/ttyUSB0, Windows: COM3) ──
-    let port_name = std::env::var("PRINTER_PORT").unwrap_or_else(|_| {
-        // Фолбэк для обратной совместимости
-        if cfg!(windows) { "COM3".to_string() } else { "/dev/ttyUSB0".to_string() }
-    });
+    let port_name = match std::env::var("PRINTER_PORT") {
+    Ok(v) if !v.is_empty() => {
+        tracing::info!("Printer: используем порт из PRINTER_PORT={:?}", v);
+        v
+    }
+    Ok(_) => {
+        let def = if cfg!(windows) { "COM3".to_string() } else { "/dev/ttyUSB0".to_string() };
+        tracing::warn!("Printer: PRINTER_PORT задан пустым, используем дефолт {:?}", def);
+        def
+    }
+    Err(e) => {
+        let def = if cfg!(windows) { "COM3".to_string() } else { "/dev/ttyUSB0".to_string() };
+        tracing::warn!("Printer: PRINTER_PORT не задан ({}), используем дефолт {:?}", e, def);
+        def
+    }
+};
 
     let printer = Printer::open(&port_name).map_err(|e| {
         tracing::error!(
