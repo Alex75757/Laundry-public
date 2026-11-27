@@ -30,7 +30,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.mosquitto
-    container_name: laundry-mosquitto
+    container_name: mosquitto
     volumes:
       - mosquitto_config:/mosquitto/config
       - mosquitto_certs:/mosquitto/certs
@@ -43,7 +43,7 @@ services:
   migrate:
     image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
     build: .
-    container_name: laundry-migrate
+    container_name: migrate
     command: ["./laundry-stats", "migrate"]
     environment:
       DATABASE_URL: postgres://laundry:${POSTGRES_PASSWORD:-changeme}@postgres:5432/laundry
@@ -57,7 +57,7 @@ services:
 
   app:
     build: .
-    container_name: laundry-stats
+    container_name: app
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -102,7 +102,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.admin
-    container_name: laundry-admin
+    container_name: admin
     depends_on:
       app:
         condition: service_healthy
@@ -116,7 +116,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.kiosk
-    container_name: laundry-kiosk
+    container_name: kiosk
     depends_on:
       app:
         condition: service_healthy
@@ -128,15 +128,15 @@ services:
 
   esp32-emulator-w1:
     build: ./emulator
-    container_name: laundry-esp32-emulator-w1
+    container_name: laundry-esp32-emulator-1
     restart: unless-stopped
     environment:
       - MQTT_HOST=mosquitto
       - MQTT_PORT=${MQTT_PORT:-8883}
       - MQTT_CA_PATH=/app/certs/ca.crt
-      - MQTT_USERNAME=w1
-      - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_W1}
-      - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
+      - MQTT_USERNAME=${EMULATOR_MACHINE_NAME_1}
+      - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_1}
+            - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
     volumes:
       - app_certs:/app/certs:ro
     depends_on:
@@ -146,14 +146,14 @@ services:
 
   esp32-emulator-w6:
     build: ./emulator
-    container_name: laundry-esp32-emulator-w6
+    container_name: laundry-esp32-emulator-2
     restart: unless-stopped
     environment:
       - MQTT_HOST=mosquitto
       - MQTT_PORT=${MQTT_PORT:-8883}
       - MQTT_CA_PATH=/app/certs/ca.crt
-      - MQTT_USERNAME=w6
-      - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_W6}
+      - MQTT_USERNAME=${EMULATOR_MACHINE_NAME_2}
+      - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_2}
       - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
     volumes:
       - app_certs:/app/certs:ro
@@ -165,7 +165,7 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     pull_policy: never
-    container_name: laundry-prometheus
+    container_name: prometheus
     restart: unless-stopped
     volumes:
       - prometheus_config:/etc/prometheus:ro
@@ -184,7 +184,7 @@ services:
   grafana:
     image: grafana/grafana:11.3.0
     pull_policy: never
-    container_name: laundry-grafana
+    container_name: grafana
     restart: unless-stopped
     environment:
       - GF_SECURITY_ADMIN_USER=admin
@@ -203,12 +203,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.cashcode
-    container_name: laundry-cashcode
+    container_name: cashcode
     restart: unless-stopped
     environment:
-      - SERIAL_PORT=/dev/ttyS5
+      - SERIAL_PORT=${CASHCODE_PORT:-/dev/ttyS5}
     devices:
-      - /dev/ttyS5:/dev/ttyS5
+      - "${CASHCODE_PORT:-/dev/ttyS5}:${CASHCODE_PORT:-/dev/ttyS5}"
     networks:
       - laundry-net
 
@@ -216,14 +216,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.printer
-    container_name: laundry-printer
+    container_name: printer
     devices:
-      - "${PRINTER_DEVICE:-/dev/ttyS4}:/dev/ttyS4"
+      - "${PRINTER_DEVICE:-/dev/ttyS4}:${PRINTER_DEVICE:-/dev/ttyS4}"
     group_add:
       - dialout
     environment:
-      - RUST_LOG=info
-      - PRINTER_PORT=/dev/ttyS4
+      - PRINTER_PORT=${PRINTER_DEVICE:-/dev/ttyS4}
       - PRINTER_ADDR=0.0.0.0:3001
     ports:
       - "3001:3001"
