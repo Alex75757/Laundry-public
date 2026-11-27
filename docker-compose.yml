@@ -206,7 +206,7 @@ services:
     container_name: cashcode
     restart: unless-stopped
     environment:
-      - SERIAL_PORT=${CASHCODE_PORT:-/dev/ttyS5}
+      - CASHCODE_PORT=${CASHCODE_PORT:-/dev/ttyS5}
     devices:
       - "${CASHCODE_PORT:-/dev/ttyS5}:${CASHCODE_PORT:-/dev/ttyS5}"
     networks:
