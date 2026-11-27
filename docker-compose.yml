@@ -126,7 +126,7 @@ services:
     networks:
       - laundry-net
 
-  esp32-emulator-w1:
+  esp32-emulator-1:
     build: ./emulator
     container_name: laundry-esp32-emulator-1
     restart: unless-stopped
@@ -136,7 +136,7 @@ services:
       - MQTT_CA_PATH=/app/certs/ca.crt
       - MQTT_USERNAME=${EMULATOR_MACHINE_NAME_1}
       - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_1}
-            - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
+      - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
     volumes:
       - app_certs:/app/certs:ro
     depends_on:
@@ -144,7 +144,7 @@ services:
     networks:
       - laundry-net
 
-  esp32-emulator-w6:
+  esp32-emulator-2:
     build: ./emulator
     container_name: laundry-esp32-emulator-2
     restart: unless-stopped
