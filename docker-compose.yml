@@ -86,6 +86,7 @@ services:
       COMPANY_NAME: ${COMPANY_NAME:-Laundry}
       CASH_ORDER_TTL_SECS: ${CASH_ORDER_TTL_SECS:-300}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
+      LOCATION_SLUGL: ${LOCATION_SLUG:-moscow-never-slips}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
