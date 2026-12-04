@@ -87,6 +87,8 @@ services:
       CASH_ORDER_TTL_SECS: ${CASH_ORDER_TTL_SECS:-300}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
+      VTK_PORT: ${VTK_PORT:-/dev/ttyUSB0}
+      VTK_BAUD: ${VTK_BAUD:-115200}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
