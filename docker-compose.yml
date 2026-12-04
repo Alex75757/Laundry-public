@@ -87,8 +87,14 @@ services:
       CASH_ORDER_TTL_SECS: ${CASH_ORDER_TTL_SECS:-300}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
-      VTK_PORT: ${VTK_PORT:-/dev/ttyUSB0}
-      VTK_BAUD: ${VTK_BAUD:-115200}
+      # ── VTK транспорт ─────────────────────────────
+      VTK_TRANSPORT: ${VTK_TRANSPORT:-tcp}
+      VTK_HOST: ${VTK_HOST:-}
+      VTK_PORT: ${VTK_PORT:-62801}
+      VTK_TIMEOUT_MS: ${VTK_TIMEOUT_MS:-5000}
+      # serial-fallback (если VTK_TRANSPORT=serial)
+      VTK_SERIAL_PORT: ${VTK_SERIAL_PORT:-/dev/ttyUSB0}
+      VTK_SERIAL_BAUD: ${VTK_SERIAL_BAUD:-115200}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
