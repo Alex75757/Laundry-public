@@ -8,7 +8,6 @@ pub struct Printer {
 }
 
 impl Printer {
-    /// Открывает COM3 на 115200, 8-N-1, Hardware flow control
     /// (из отчёта принтера: RS232 115200bps, 8 bits, parity none, Hardware handshaking).
     pub fn open(port_name: &str) -> Result<Self, serialport::Error> {
         let port = serialport::new(port_name, 115_200)
