@@ -18,7 +18,7 @@ struct AppState {
     printer: SharedPrinter,
 }
 
-async fn print_receipt(
+async fn print(
     State(state): State<AppState>,
     Json(req): Json<ReceiptRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -88,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let app = Router::new()
-        .route("/print", post(print_receipt))
+        .route("/print", post(print))
         .route("/health", get(health))
         .with_state(state);
 

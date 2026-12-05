@@ -63,6 +63,8 @@ services:
         condition: service_completed_successfully
       mosquitto:
         condition: service_started
+      vtk-service:
+        condition: service_started
     environment:
       DATABASE_URL: postgres://laundry:${POSTGRES_PASSWORD:-changeme}@postgres:5432/laundry
       MQTT_HOST: mosquitto
@@ -87,14 +89,7 @@ services:
       CASH_ORDER_TTL_SECS: ${CASH_ORDER_TTL_SECS:-300}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
-      # ── VTK транспорт ─────────────────────────────
-      VTK_TRANSPORT: ${VTK_TRANSPORT:-tcp}
-      VTK_HOST: ${VTK_HOST:-}
-      VTK_PORT: ${VTK_PORT:-62801}
-      VTK_TIMEOUT_MS: ${VTK_TIMEOUT_MS:-5000}
-      # serial-fallback (если VTK_TRANSPORT=serial)
-      VTK_SERIAL_PORT: ${VTK_SERIAL_PORT:-/dev/ttyUSB0}
-      VTK_SERIAL_BAUD: ${VTK_SERIAL_BAUD:-115200}
+      VTK_SERVICE_URL: ${VTK_SERVICE_URL:-http://vtk-service:3002}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
@@ -239,6 +234,25 @@ services:
     ports:
       - "3001:3001"
     restart: unless-stopped
+    networks:
+      - laundry-net
+  vtk-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.vtk
+    container_name: vtk-service
+    restart: unless-stopped
+    environment:
+      - VTK_SERIAL_PORT=${VTK_SERIAL_PORT:-/dev/ttyUSB0}
+      - VTK_SERIAL_BAUD=${VTK_SERIAL_BAUD:-115200}
+      - VTK_SERVICE_ADDR=0.0.0.0:3002
+      - RUST_LOG=${RUST_LOG:-info}
+    devices:
+      - "${VTK_SERIAL_PORT:-/dev/ttyUSB0}:${VTK_SERIAL_PORT:-/dev/ttyUSB0}"
+    group_add:
+      - dialout
+    ports:
+      - "127.0.0.1:3002:3002"
     networks:
       - laundry-net
 
