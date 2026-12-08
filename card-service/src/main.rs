@@ -1,4 +1,4 @@
-mod card_host;
+mod card_vtk_host;
 
 use anyhow::Result;
 use axum::{
@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::signal;
 use tower_http::trace::TraceLayer;
 
-use card_host::{CardHost, CardService};
+use card_vtk_host::{CardHost, CardService};
 
 #[derive(Clone)]
 struct AppState {
