@@ -1,0 +1,277 @@
+mod card_host;
+
+use anyhow::Result;
+use axum::{
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::signal;
+use tower_http::trace::TraceLayer;
+
+use card_host::{CardHost, CardService};
+
+#[derive(Clone)]
+struct AppState {
+    card: Arc<CardService>,
+    port_name: Arc<String>,
+    baud: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct PaymentRequest {
+    order_id: String,
+    amount_rub: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct PaymentResponse {
+    ok: bool,
+    order_id: String,
+    status: &'static str, // "paid" | "declined"
+}
+
+#[derive(Debug, Serialize)]
+struct StatusResponse {
+    connected: bool,
+    busy: bool,
+    port: String,
+    baud: u32,
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"status": "ok"}))
+}
+
+async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
+    // connected определяем по тому, можем ли мы взять host (не забирая надолго)
+    let connected = {
+        let guard = state.card.take_host().await;
+        let was = guard.is_some();
+        if let Some(h) = guard {
+            state.card.put_host(h).await;
+        }
+        was
+    };
+    Json(StatusResponse {
+        connected,
+        busy: state.card.is_busy(),
+        port: (*state.port_name).clone(),
+        baud: state.baud,
+    })
+}
+
+async fn payment(
+    State(state): State<AppState>,
+    Json(req): Json<PaymentRequest>,
+) -> Result<Json<PaymentResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.card.try_acquire() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "terminal busy"})),
+        ));
+    }
+
+    // RAII: release при выходе
+    struct Guard(Arc<CardService>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let _guard = Guard(state.card.clone());
+
+    let host = state.card.take_host().await.ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": "CARD terminal not connected"})),
+        )
+    })?;
+
+    let amount_kopecks = (req.amount_rub * 100.0).round() as u64;
+    let order_id = req.order_id.clone();
+
+    let result = tokio::task::spawn_blocking(move || {
+        let mut host = host;
+        let out = (|| -> Result<bool, String> {
+            // VMC→POS (0x96FB) для всех трёх запросов
+            host.send_idl_and_wait()?;
+            host.send_vrp(amount_kopecks)?;
+            host.send_fin() // без `?` — это уже Result<bool, String>
+        })();
+        (out, host)
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("join error: {e}")})),
+        )
+    })?;
+
+    let (op_result, host) = result;
+    state.card.put_host(host).await;
+
+    match op_result {
+        Ok(true) => Ok(Json(PaymentResponse {
+            ok: true,
+            order_id,
+            status: "paid",
+        })),
+        Ok(false) => Ok(Json(PaymentResponse {
+            ok: false,
+            order_id,
+            status: "declined",
+        })),
+        Err(e) => {
+            tracing::error!(error = %e, order_id = %order_id, "CARD payment failed");
+            Err((
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": e})),
+            ))
+        }
+    }
+}
+
+/// Переподключение к порту.
+async fn reconnect_loop(state: AppState) {
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        // 1. Атомарно захватываем право на работу с терминалом
+        if !state.card.try_start_reconnect() {
+            // Кто-то занят (payment, keepalive, другой reconnect) — ждём
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        tracing::info!("reconnect asquied busy");
+
+        // RAII: гарантированно освобождаем busy при выходе из итерации
+        struct Guard(Arc<CardService>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+        let _guard = Guard(state.card.clone());
+
+        // 2. host уже есть — ничего не делаем
+        {
+            let mut guard = state.card.take_host().await;
+            if let Some(h) = guard.take() {
+                state.card.put_host(h).await;
+                // tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        }
+
+        // 3. host == None и busy == true (мы держим) → порт потерян, пробуем открыть
+        match CardHost::new(&state.port_name, state.baud, state.card.cancel_handle()) {
+            Ok(host) => {
+                tracing::info!(port = %state.port_name, baud = state.baud, "CARD port reopened");
+                state.card.put_host(host).await;
+                backoff = Duration::from_secs(2);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    port = %state.port_name,
+                    retry_in_secs = backoff.as_secs(),
+                    "CARD port not available"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+        }
+        state.card.finish_reconnect();
+    }
+}
+
+/// Keepalive: раз в `keepalive_secs` (из тега 0x05 в ответе IDL)
+/// шлём IDL, если терминал не занят. Без этого терминал уходит
+/// в INACTIVE через 3*Tk+8 секунд молчания.
+async fn keepalive_loop(state: AppState) {
+    loop {
+        // Спим keepalive_secs из последнего IDL (по умолчанию 10)
+        let secs = {
+            let guard = state.card.take_host().await;
+            let secs = guard.as_ref().map(|h| h.keepalive_secs()).unwrap_or(10);
+            if let Some(h) = guard {
+                state.card.put_host(h).await;
+            }
+            secs
+        };
+        tokio::time::sleep(Duration::from_secs(secs.max(1) as u64)).await;
+
+        // Не шлём IDL, если идёт операция
+        if !state.card.try_acquire() {
+            tracing::debug!("keepalive: terminal busy, skip");
+            continue;
+        }
+
+        let host_opt = state.card.take_host().await;
+        if let Some(mut host) = host_opt {
+            if let Err(e) = host.send_idl_and_wait() {
+                tracing::warn!(error = %e, "keepalive IDL failed");
+            }
+            state.card.put_host(host).await;
+        }
+
+        state.card.release();
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let port_name = std::env::var("CARD_SERIAL_PORT").unwrap_or_else(|_| "/dev/ttyUSB0".into());
+    let baud: u32 = std::env::var("CARD_SERIAL_BAUD")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(115_200);
+    let addr: SocketAddr = std::env::var("CARD_SERVICE_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:3002".into())
+        .parse()?;
+
+    tracing::info!(port = %port_name, baud, "starting card-service");
+
+    let state = AppState {
+        card: Arc::new(CardService::new()),
+        port_name: Arc::new(port_name),
+        baud,
+    };
+
+    tokio::spawn(reconnect_loop(state.clone()));
+    tokio::spawn(keepalive_loop(state.clone()));
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/api/status", get(status))
+        .route("/api/payment", post(payment))
+        .route("/api/payment/abort", post(abort_payment))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!("card-service listening on {}", addr);
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+async fn abort_payment(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.card.request_cancel();
+    Json(serde_json::json!({"ok": true, "action": "cancel_requested"}))
+}

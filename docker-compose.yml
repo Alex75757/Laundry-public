@@ -63,7 +63,7 @@ services:
         condition: service_completed_successfully
       mosquitto:
         condition: service_started
-      vtk-service:
+      card-service:
         condition: service_started
     environment:
       DATABASE_URL: postgres://laundry:${POSTGRES_PASSWORD:-changeme}@postgres:5432/laundry
@@ -89,7 +89,7 @@ services:
       CASH_ORDER_TTL_SECS: ${CASH_ORDER_TTL_SECS:-300}
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
-      CARD_SERVICE_URL: ${CARD_SERVICE_URL:-http://vtk-service:3002}
+      CARD_SERVICE_URL: ${CARD_SERVICE_URL:-http://card-service:3002}
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
@@ -236,11 +236,11 @@ services:
     restart: unless-stopped
     networks:
       - laundry-net
-  vtk-service:
+  card-service:
     build:
       context: .
-      dockerfile: Dockerfile.vtk
-    container_name: vtk-service
+      dockerfile: Dockerfile.card
+    container_name: card-service
     restart: unless-stopped
     environment:
       - CARD_SERIAL_PORT=${CARD_SERIAL_PORT:-/dev/ttyUSB0}

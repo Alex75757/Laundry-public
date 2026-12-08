@@ -1,0 +1,48 @@
+# --- Этап 1: Сборка ---
+FROM rust:1.90-slim AS builder
+WORKDIR /app
+
+# pkg-config, libudev-dev и libssl-dev нужны для сборки зависимостей
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libudev-dev \
+    libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# 1. Копируем манифесты отдельного крейта
+COPY card-service/Cargo.toml card-service/Cargo.toml
+COPY card-service/Cargo.lock card-service/Cargo.lock
+
+# 2. Заглушка для кэша зависимостей
+RUN mkdir -p card-service/src \
+    && echo "fn main() {}" > card-service/src/main.rs \
+    && cargo build --release --manifest-path card-service/Cargo.toml
+
+# 3. Реальный код
+COPY card-service/src card-service/src
+RUN touch card-service/src/main.rs \
+    && cargo build --release --manifest-path card-service/Cargo.toml
+
+# --- Этап 2: Рантайм ---
+FROM debian:bookworm-slim
+
+# libudev1 нужен в рантайме для serialport
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libudev1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Пользователь UID 1000 + группа dialout (доступ к /dev/ttyUSB0)
+RUN groupadd -g 1000 appuser \
+    && useradd -u 1000 -g appuser -m appuser \
+    && (groupadd -r dialout 2>/dev/null || true) \
+    && usermod -aG dialout appuser
+
+WORKDIR /app
+
+# Бинарник лежит в card-service/target/release/ (свой target у отдельного крейта)
+COPY --from=builder /app/card-service/target/release/card-service /usr/local/bin/card-service
+RUN chmod +x /usr/local/bin/card-service
+
+USER appuser
+CMD ["card-service"]
