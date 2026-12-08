@@ -536,9 +536,18 @@ impl CardHost {
         while Instant::now() < deadline {
             if self.cancel_requested.load(Ordering::Acquire) {
                 tracing::info!("VRP cancelled by user (card not presented)");
-                // Отправляем ABR, чтобы терминал прервал ожидание карты
-                let _ = self.send_abr();
                 self.cancel_requested.store(false, Ordering::Release);
+
+                // ABR — прервать ожидание карты
+                if let Err(e) = self.send_abr() {
+                    tracing::warn!(error = %e, "send_abr failed");
+                }
+
+                // IDL — вернуть терминал в IDLE
+                if let Err(e) = self.send_idl_and_wait() {
+                    tracing::warn!(error = %e, "post-ABR IDL failed");
+                }
+
                 return Err("cancelled by user".to_string());
             }
             match self.poll_frame() {
