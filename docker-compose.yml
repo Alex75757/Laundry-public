@@ -35,7 +35,7 @@ services:
       - mosquitto_config:/mosquitto/config
       - mosquitto_certs:/mosquitto/certs
     ports:
-      - "127.0.0.1:${MQTT_PORT:-8883}:8883"
+      - "${MQTT_PORT:-8883}:8883"
     restart: unless-stopped
     networks:
       - laundry-net
