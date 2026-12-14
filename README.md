@@ -178,6 +178,36 @@ cd frontend
 npx vite --config vite.kiosk.config.js
 ```
 
+## ESP32 firmware flashing (PlatformIO)
+
+Use this for the real ESP32 machine controller firmware (a separate PlatformIO project). `emulator/` in this repo is a server-side MQTT emulator, not ESP32 firmware.
+
+1. Install [PlatformIO Core](https://platformio.org/install/cli) (`pip install platformio`) or VS Code + PlatformIO IDE.
+2. Open the firmware project and configure `platformio.ini` / firmware secrets (Wi-Fi, MQTT host/port, machine ID, MQTT credentials, TLS CA/cert as required).
+3. Connect ESP32 by USB and find the serial port:
+
+```bash
+pio device list
+```
+
+4. Build and upload (add `-e <env>` if the project has multiple environments):
+
+```bash
+pio run
+pio run -t upload --upload-port <PORT>
+```
+
+5. Check logs:
+
+```bash
+pio device monitor --port <PORT> --baud 115200
+```
+
+Notes:
+- Use MQTT credentials/ACL provisioned for the same machine ID (`laundry/{id}/commands`, `laundry/{id}/events`).
+- Broker TLS port is `${MQTT_PORT:-8883}`; the device must trust the same CA used by Mosquitto.
+- After flashing, verify MQTT connection and `heartbeat`/`cycle_started`/`cycle_finished` events in broker/app logs.
+
 ## Main endpoints / UI
 
 - Admin UI: `http://localhost:8080/`
