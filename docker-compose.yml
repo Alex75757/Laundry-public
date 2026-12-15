@@ -91,6 +91,8 @@ services:
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
       CARD_SERVICE_URL: ${CARD_SERVICE_URL:-http://card-service:3002}
+      CYCLE_DURATION_IN_SECONDS: ${CYCLE_DURATION_IN_SECONDS:-false}
+      
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
