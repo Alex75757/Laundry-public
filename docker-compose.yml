@@ -146,7 +146,7 @@ services:
       - MQTT_CA_PATH=/app/certs/ca.crt
       - MQTT_USERNAME=${EMULATOR_MACHINE_NAME_1}
       - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_1}
-      - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
+      - CYCLE_DURATION_IN_SECONDS=${CYCLE_DURATION_IN_SECONDS:-false}
     volumes:
       - app_certs:/app/certs:ro
     depends_on:
@@ -164,7 +164,7 @@ services:
       - MQTT_CA_PATH=/app/certs/ca.crt
       - MQTT_USERNAME=${EMULATOR_MACHINE_NAME_2}
       - MQTT_PASSWORD=${EMULATOR_MACHINE_PASSWORD_2}
-      - CYCLE_DURATION_SEC=${CYCLE_DURATION_SEC:-10}
+      - CYCLE_DURATION_IN_SECONDS=${CYCLE_DURATION_IN_SECONDS:-false}
     volumes:
       - app_certs:/app/certs:ro
     depends_on:
