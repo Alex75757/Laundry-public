@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub struct CardService {
     host: tokio::sync::Mutex<Option<CardHost>>,
     busy: std::sync::atomic::AtomicBool,
+    payment_in_progress: AtomicBool,
     reconnecting: std::sync::atomic::AtomicBool,
     cancel_requested: Arc<AtomicBool>,
 }
@@ -19,6 +20,7 @@ impl CardService {
         Self {
             host: tokio::sync::Mutex::new(None),
             busy: std::sync::atomic::AtomicBool::new(false),
+            payment_in_progress: AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             cancel_requested: Arc::new(AtomicBool::new(false)),
         }
@@ -27,6 +29,7 @@ impl CardService {
         Self {
             host: tokio::sync::Mutex::new(Some(host)),
             busy: std::sync::atomic::AtomicBool::new(false),
+            payment_in_progress: AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             cancel_requested: Arc::new(AtomicBool::new(false)),
         }
@@ -44,6 +47,15 @@ impl CardService {
     }
     pub fn is_busy(&self) -> bool {
         self.busy.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn try_start_payment(&self) -> bool {
+        !self.payment_in_progress.swap(true, Ordering::AcqRel)
+    }
+    pub fn finish_payment(&self) {
+        self.payment_in_progress.store(false, Ordering::Release);
+    }
+    pub fn is_payment_in_progress(&self) -> bool {
+        self.payment_in_progress.load(Ordering::Acquire)
     }
     pub async fn take_host(&self) -> Option<CardHost> {
         self.host.lock().await.take()

@@ -70,7 +70,14 @@ async fn payment(
     State(state): State<AppState>,
     Json(req): Json<PaymentRequest>,
 ) -> Result<Json<PaymentResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if !state.card.try_start_payment() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "payment already in progress"})),
+        ));
+    }
     if !state.card.try_acquire() {
+        state.card.finish_payment();
         return Err((
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error": "terminal busy"})),
@@ -81,6 +88,7 @@ async fn payment(
     struct Guard(Arc<CardService>);
     impl Drop for Guard {
         fn drop(&mut self) {
+            self.0.finish_payment();
             self.0.release();
         }
     }
@@ -272,6 +280,11 @@ async fn main() -> Result<()> {
     Ok(())
 }
 async fn abort_payment(State(state): State<AppState>) -> Json<serde_json::Value> {
-    state.card.request_cancel();
-    Json(serde_json::json!({"ok": true, "action": "cancel_requested"}))
+    if state.card.is_payment_in_progress() {
+        state.card.request_cancel();
+        Json(serde_json::json!({"ok": true, "action": "cancel_requested"}))
+    } else {
+        state.card.clear_cancel();
+        Json(serde_json::json!({"ok": true, "action": "already_idle"}))
+    }
 }
