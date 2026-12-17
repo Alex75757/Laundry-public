@@ -67,7 +67,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
 
     // --- НАЗВАНИЕ КОМПАНИИ (ЦЕНТР, КРУПНО) ---
     out.extend_from_slice(&[0x1b, 0x61, 0x01]); // Center
-    out.extend_from_slice(&[0x1b, 0x21, 0x18]); //Выше и жирнее
+    out.extend_from_slice(&[0x1b, 0x21, 0x08]); //Выше и жирнее
 
     let company_lines = wrap_text(&req.company_name, 22);
     for line in company_lines {
