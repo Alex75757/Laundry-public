@@ -37,19 +37,30 @@ fn cp866(s: &str) -> Vec<u8> {
     bytes.to_vec()
 }
 
-/// Разбивает строку на строки, не превышающие max_chars, стараясь не разрывать слова.
 fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current_line = String::new();
+    let mut current_len = 0usize;
 
     for word in text.split_whitespace() {
-        if current_line.len() + word.len() + 1 > max_chars && !current_line.is_empty() {
+        let word_len = word.chars().count();
+        // +1 за пробел между словами (если строка не пустая)
+        let add = if current_line.is_empty() { word_len } else { word_len + 1 };
+
+        if current_len + add > max_chars && !current_line.is_empty() {
             lines.push(current_line.trim().to_string());
             current_line = String::new();
+            current_len = 0;
+        }
+
+        if !current_line.is_empty() {
+            current_line.push(' ');
+            current_len += 1;
         }
         current_line.push_str(word);
-        current_line.push(' ');
+        current_len += word_len;
     }
+
     if !current_line.is_empty() {
         lines.push(current_line.trim().to_string());
     }
@@ -67,7 +78,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
 
     // --- НАЗВАНИЕ КОМПАНИИ (ЦЕНТР, КРУПНО) ---
     out.extend_from_slice(&[0x1b, 0x61, 0x01]); // Center
-    out.extend_from_slice(&[0x1b, 0x21, 0x08]); //Выше и жирнее
+    out.extend_from_slice(&[0x1b, 0x21, 0x18]); //Выше и жирнее
 
     let company_lines = wrap_text(&req.company_name, 22);
     for line in company_lines {
