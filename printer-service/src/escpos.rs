@@ -13,6 +13,12 @@ pub struct ReceiptRequest {
     pub company_name: String,
     pub company_inn: String,
     pub company_address: String,
+    #[serde(default)]
+    pub company_kkt: Option<String>,
+    #[serde(default)]
+    pub fiscal_fn: Option<String>,
+    #[serde(default)]
+    pub fiscal_fp: Option<String>,
     pub qr_data: String,
 }
 
@@ -76,7 +82,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
         out.extend_from_slice(b"\n");
     }
     if !req.company_address.is_empty() {
-        out.extend_from_slice(&cp866(&format!("Адрес: {}",&req.company_address)));
+        out.extend_from_slice(&cp866(&format!("Адрес: {}", &req.company_address)));
         out.extend_from_slice(b"\n");
     }
 
@@ -111,8 +117,23 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
     out.extend_from_slice(&cp866("Время:    "));
     out.extend_from_slice(req.paid_at.as_bytes());
     out.extend_from_slice(b"\n");
-
     out.extend_from_slice(b"------------------------------\n");
+
+    if let Some(kkt) = req.company_kkt.as_deref().filter(|v| !v.is_empty()) {
+        out.extend_from_slice(&cp866("ККТ:      "));
+        out.extend_from_slice(kkt.as_bytes());
+        out.extend_from_slice(b"\n");
+    }
+    if let Some(fn_value) = req.fiscal_fn.as_deref() {
+        out.extend_from_slice(&cp866("ФН:      "));
+        out.extend_from_slice(fn_value.as_bytes());
+        out.extend_from_slice(b"\n");
+    }
+    if let Some(fp_value) = req.fiscal_fp.as_deref() {
+        out.extend_from_slice(&cp866("ФП:      "));
+        out.extend_from_slice(fp_value.as_bytes());
+        out.extend_from_slice(b"\n");
+    }
 
     // --- QR-КОД ---
     // Выравнивание уже встроено в саму функцию render_qr_escpos.
