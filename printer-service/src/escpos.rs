@@ -18,6 +18,8 @@ pub struct ReceiptRequest {
     #[serde(default)]
     pub fiscal_fn: Option<String>,
     #[serde(default)]
+    pub fiscal_i: Option<String>,
+    #[serde(default)]
     pub fiscal_fp: Option<String>,
     pub qr_data: String,
 }
@@ -65,7 +67,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
 
     // --- НАЗВАНИЕ КОМПАНИИ (ЦЕНТР, КРУПНО) ---
     out.extend_from_slice(&[0x1b, 0x61, 0x01]); // Center
-    out.extend_from_slice(&[0x1b, 0x21, 0x38]); // Double height (крупный)
+    out.extend_from_slice(&[0x1b, 0x21, 0x18]); //Выше и жирнее
 
     let company_lines = wrap_text(&req.company_name, 22);
     for line in company_lines {
@@ -120,7 +122,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
     out.extend_from_slice(b"------------------------------\n");
 
     if let Some(kkt) = req.company_kkt.as_deref().filter(|v| !v.is_empty()) {
-        out.extend_from_slice(&cp866("ККТ:      "));
+        out.extend_from_slice(&cp866("РН ККТ:   "));
         out.extend_from_slice(kkt.as_bytes());
         out.extend_from_slice(b"\n");
     }
@@ -129,6 +131,11 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
         out.extend_from_slice(fn_value.as_bytes());
         out.extend_from_slice(b"\n");
     }
+    if let Some(i_value) = req.fiscal_i.as_deref() {
+    out.extend_from_slice(&cp866("ФД:      "));
+    out.extend_from_slice(i_value.as_bytes());
+    out.extend_from_slice(b"\n");
+}
     if let Some(fp_value) = req.fiscal_fp.as_deref() {
         out.extend_from_slice(&cp866("ФП:      "));
         out.extend_from_slice(fp_value.as_bytes());
