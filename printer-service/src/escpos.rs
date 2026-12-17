@@ -133,7 +133,7 @@ pub fn render_receipt(req: &ReceiptRequest) -> Vec<u8> {
     out.extend_from_slice(b"------------------------------\n");
 
     if let Some(kkt) = req.company_kkt.as_deref().filter(|v| !v.is_empty()) {
-        out.extend_from_slice(&cp866("РН ККТ:   "));
+        out.extend_from_slice(&cp866("РН ККТ:  "));
         out.extend_from_slice(kkt.as_bytes());
         out.extend_from_slice(b"\n");
     }

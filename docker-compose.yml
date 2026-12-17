@@ -61,7 +61,6 @@ services:
       - laundry-net
 
   app:
-    <<: *shared-timezone
     image: laundry-app
     build: .
     container_name: app
@@ -101,6 +100,9 @@ services:
     volumes:
       - app_certs:/app/certs:ro
       - app_keys:/app/keys:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/readyz"]
       interval: 30s
