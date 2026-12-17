@@ -1,9 +1,9 @@
+x-shared-timezone: &shared-timezone
+  volumes:
+    - /etc/localtime:/etc/localtime:ro
+    - /etc/timezone:/etc/timezone:ro
+    - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
 services:
-  timezone-base:
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
   postgres:
     image: ghcr.io/alex75757/laundry-llm/postgres:${IMAGE_TAG:-latest}
     build:
@@ -61,7 +61,7 @@ services:
       - laundry-net
 
   app:
-    extends: timezone-base
+    <<: *shared-timezone
     image: laundry-app
     build: .
     container_name: app
@@ -231,7 +231,7 @@ services:
       - laundry-net
 
   printer-service:
-    extends: timezone-base
+    <<: *shared-timezone
     image: printer
     build:
       context: .
