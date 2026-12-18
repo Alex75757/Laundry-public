@@ -76,6 +76,9 @@ async fn payment(
             Json(serde_json::json!({"error": "payment already in progress"})),
         ));
     }
+    // Сбрасываем залипший флаг отмены от прошлой оплаты — иначе он
+    // убьёт первую же оплату следующего пользователя.
+    state.card.clear_cancel();
     if !state.card.try_acquire() {
         state.card.finish_payment();
         return Err((
@@ -123,7 +126,36 @@ async fn payment(
     })?;
 
     let (op_result, host) = result;
-    state.card.put_host(host).await;
+
+    match &op_result {
+        // Порт мёртв: host НЕ возвращаем в пул — reconnect_loop переоткроет
+        // порт. Отдаём 503 с "reconnecting", чтобы приложение не фейлило
+        // заказ, а дало пользователю повторить позже.
+        Err(e) if e.starts_with("io:") => {
+            tracing::error!(
+                error = %e,
+                order_id = %order_id,
+                "CARD serial io error — dropping host for reconnect"
+            );
+            drop(host);
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"error": format!("reconnecting: {e}")})),
+            ));
+        }
+        // Пользователь отменил оплату — 409, заказ отменяется отдельно
+        // через cancel_order (сейчас 502 помечала заказ failed).
+        Err(e) if e == "cancelled by user" => {
+            state.card.put_host(host).await;
+            return Err((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error": e})),
+            ));
+        }
+        _ => {
+            state.card.put_host(host).await;
+        }
+    }
 
     match op_result {
         Ok(true) => Ok(Json(PaymentResponse {
@@ -167,17 +199,24 @@ async fn reconnect_loop(state: AppState) {
         }
         let _guard = Guard(state.card.clone());
 
-        // 2. host уже есть — ничего не делаем
+        // 2. host уже есть — порт жив, просто ждём (иначе hot-loop)
         {
             let mut guard = state.card.take_host().await;
             if let Some(h) = guard.take() {
                 state.card.put_host(h).await;
-                // tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
         }
 
-        // 3. host == None и busy == true (мы держим) → порт потерян, пробуем открыть
+        // 3. host == None: если идёт оплатa/keepalive — порт занят, не открываем
+        // второй fd на тот же tty, просто ждём и повторяем.
+        if state.card.is_busy() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+
+        // 4. host == None и порт свободен → пробуем открыть
         match CardHost::new(&state.port_name, state.baud, state.card.cancel_handle()) {
             Ok(host) => {
                 tracing::info!(port = %state.port_name, baud = state.baud, "CARD port reopened");
@@ -223,10 +262,19 @@ async fn keepalive_loop(state: AppState) {
 
         let host_opt = state.card.take_host().await;
         if let Some(mut host) = host_opt {
-            if let Err(e) = host.send_idl_and_wait() {
-                tracing::warn!(error = %e, "keepalive IDL failed");
+            match host.send_idl_and_wait() {
+                Ok(()) => state.card.put_host(host).await,
+                Err(e) if e.starts_with("io:") => {
+                    // Порт мёртв — выбрасываем host, reconnect откроет заново.
+                    // Заодно status() начнёт отдавать connected=false.
+                    tracing::warn!(error = %e, "keepalive IDL io error — dropping host");
+                    drop(host);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "keepalive IDL failed");
+                    state.card.put_host(host).await;
+                }
             }
-            state.card.put_host(host).await;
         }
 
         state.card.release();

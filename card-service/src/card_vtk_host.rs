@@ -99,6 +99,17 @@ impl Default for CardService {
 // ─────────────────────────────────────────────
 // Утилиты
 // ─────────────────────────────────────────────
+
+/// I/O-ошибка порта (порт мёртв/отвалился). Помечается префиксом `io: `,
+/// чтобы вызывающий код выбрасывал host и давал reconnect переоткрыть порт.
+fn io_err(e: std::io::Error) -> String {
+    format!("io: {e}")
+}
+
+fn is_io_err(msg: &str) -> bool {
+    msg.starts_with("io:")
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02X}", b)).collect()
 }
@@ -375,7 +386,7 @@ impl CardHost {
             }
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(io_err(e)),
         }
     }
 
@@ -410,8 +421,8 @@ impl CardHost {
                 packet = %hex(&packet),
                 "sending IDL (VMC→POS)"
             );
-            self.port.write_all(&packet).map_err(|e| e.to_string())?;
-            self.port.flush().map_err(|e| e.to_string())?;
+            self.port.write_all(&packet).map_err(io_err)?;
+            self.port.flush().map_err(io_err)?;
 
             let start = Instant::now();
             while start.elapsed() < Duration::from_millis(250) {
@@ -492,6 +503,9 @@ impl CardHost {
                                         }
                                         Ok(None) => {}
                                         Err(e) => {
+                                            if is_io_err(&e) {
+                                                return Err(e);
+                                            }
                                             tracing::debug!(error = %e, "STATUS extra read failed")
                                         }
                                     }
@@ -511,6 +525,9 @@ impl CardHost {
                     }
                     Ok(None) => {}
                     Err(e) => {
+                        if is_io_err(&e) {
+                            return Err(e);
+                        }
                         tracing::debug!(error = %e, "IDL read attempt failed");
                     }
                 }
@@ -541,8 +558,8 @@ impl CardHost {
             packet = %hex(&packet),
             "sending VRP (VMC→POS)"
         );
-        self.port.write_all(&packet).map_err(|e| e.to_string())?;
-        self.port.flush().map_err(|e| e.to_string())?;
+        self.port.write_all(&packet).map_err(io_err)?;
+        self.port.flush().map_err(io_err)?;
 
         let deadline = Instant::now() + Duration::from_secs(65);
         while Instant::now() < deadline {
@@ -611,6 +628,10 @@ impl CardHost {
                 }
                 Ok(None) => {}
                 Err(e) => {
+                    if is_io_err(&e) {
+                        // Порт мёртв — не ждём 65-секундного таймаута
+                        return Err(e);
+                    }
                     tracing::debug!(error = %e, "VRP read attempt failed");
                 }
             }
@@ -626,8 +647,8 @@ impl CardHost {
         let tlv = encode_tlv(0x01, b"ABR");
         let packet = build_packet(&tlv, CardDirection::VmcToPos);
         tracing::info!(packet = %hex(&packet), "sending ABR (cancel)");
-        self.port.write_all(&packet).map_err(|e| e.to_string())?;
-        self.port.flush().map_err(|e| e.to_string())
+        self.port.write_all(&packet).map_err(io_err)?;
+        self.port.flush().map_err(io_err)
     }
 
     /// Отправляет FIN и ждет финального результата.
@@ -652,8 +673,8 @@ impl CardHost {
             packet = %hex(&packet),
             "sending FIN (VMC→POS)"
         );
-        self.port.write_all(&packet).map_err(|e| e.to_string())?;
-        self.port.flush().map_err(|e| e.to_string())?;
+        self.port.write_all(&packet).map_err(io_err)?;
+        self.port.flush().map_err(io_err)?;
 
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut fin_result: Option<bool> = None;
@@ -705,6 +726,9 @@ impl CardHost {
                 }
                 Ok(None) => {}
                 Err(e) => {
+                    if is_io_err(&e) {
+                        return Err(e);
+                    }
                     tracing::debug!(error = %e, "FIN read attempt failed");
                 }
             }
@@ -730,8 +754,8 @@ impl CardHost {
 
         tracing::debug!(packet = %hex(&packet), "sending STATUS request");
 
-        self.port.write_all(&packet).map_err(|e| e.to_string())?;
-        self.port.flush().map_err(|e| e.to_string())?;
+        self.port.write_all(&packet).map_err(io_err)?;
+        self.port.flush().map_err(io_err)?;
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
@@ -772,7 +796,12 @@ impl CardHost {
                     );
                 }
                 Ok(None) => {}
-                Err(e) => tracing::debug!(error = %e, "STATUS read attempt failed"),
+                Err(e) => {
+                    if is_io_err(&e) {
+                        return Err(e);
+                    }
+                    tracing::debug!(error = %e, "STATUS read attempt failed")
+                }
             }
         }
 
