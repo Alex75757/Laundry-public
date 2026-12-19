@@ -72,6 +72,21 @@ impl CardService {
     pub fn is_reconnecting(&self) -> bool {
         self.reconnecting.load(Ordering::Acquire)
     }
+    /// Переоткрытие порта глазами `/api/status`.
+    ///
+    /// `reconnecting` — это лок итерации `reconnect_loop`, и цикл держит его
+    /// всю итерацию, включая паузы `sleep(5)`/`sleep(backoff)`. В здоровом
+    /// состоянии порт на месте и цикл спит с поднятым флагом, поэтому одного
+    /// `is_reconnecting()` мало — он врал бы «переподключается» постоянно.
+    ///
+    /// Переоткрытие идёт только когда порт реально потерян, а терминал не
+    /// занят оплатой/keepalive (у них host тоже временно вне пула).
+    pub fn is_port_reconnecting(&self, host_present: bool) -> bool {
+        self.is_reconnecting()
+            && !host_present
+            && !self.is_busy()
+            && !self.is_payment_in_progress()
+    }
     pub fn request_cancel(&self) {
         self.cancel_requested.store(true, Ordering::Release);
         tracing::info!("CARD cancel requested");

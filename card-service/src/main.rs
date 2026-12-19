@@ -66,7 +66,7 @@ async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
         connected,
         busy: state.card.is_busy(),
         payment_in_progress: state.card.is_payment_in_progress(),
-        reconnecting: state.card.is_reconnecting(),
+        reconnecting: state.card.is_port_reconnecting(connected),
         port: (*state.port_name).clone(),
         baud: state.baud,
     })
@@ -390,5 +390,31 @@ mod tests {
         drop(ReconnectGuard(card.clone()));
         assert!(card.is_busy(), "busy нельзя сбивать из reconnect");
         card.release();
+    }
+
+    /// Регрессия: `reconnecting` — лок итерации reconnect_loop, и цикл держит
+    /// его всю итерацию, включая `sleep(5)`. Если отдавать флаг как есть,
+    /// здоровый терминал вечно показывает «переподключается» на фронте.
+    #[test]
+    fn status_reconnecting_only_when_port_lost() {
+        let card = Arc::new(CardService::new());
+
+        // Здоровое состояние: цикл захватил флаг и спит с host в пуле.
+        assert!(card.try_start_reconnect());
+        assert!(!card.is_port_reconnecting(true), "порта на месте — это не реконнект");
+
+        // Порт потерян, терминал простаивает → идёт переоткрытие.
+        assert!(card.is_port_reconnecting(false));
+
+        // Идёт оплата: host вне пула, busy+payment подняты — это не реконнект.
+        assert!(card.try_acquire());
+        assert!(card.try_start_payment());
+        assert!(!card.is_port_reconnecting(false), "оплата ≠ реконнект");
+        card.finish_payment();
+        card.release();
+
+        // Итерация завершилась, лок снят → переоткрытия нет.
+        card.finish_reconnect();
+        assert!(!card.is_port_reconnecting(false));
     }
 }
