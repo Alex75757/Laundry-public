@@ -96,6 +96,9 @@ services:
       ALLOW_PRINT_ON_FISCAL_FAIL: ${ALLOW_PRINT_ON_FISCAL_FAIL:-false}
       LOCATION_SLUG: ${LOCATION_SLUG:-moscow-never-slips}
       CARD_SERVICE_URL: ${CARD_SERVICE_URL:-http://card-service:3002}
+      # Таймаут оплаты картой, мс. Оплата у терминала ~2 мин; меньше 120000
+      # нельзя — заказ уйдёт в failed посреди ввода PIN.
+      CARD_TIMEOUT_MS: ${CARD_TIMEOUT_MS:-150000}
       CYCLE_DURATION_IN_SECONDS: ${CYCLE_DURATION_IN_SECONDS:-false}
     volumes:
       - app_certs:/app/certs:ro

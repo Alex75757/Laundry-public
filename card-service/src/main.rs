@@ -40,6 +40,10 @@ struct PaymentResponse {
 struct StatusResponse {
     connected: bool,
     busy: bool,
+    /// Идёт оплата (покупатель вводит PIN / терминал думает).
+    payment_in_progress: bool,
+    /// Идёт переоткрытие порта.
+    reconnecting: bool,
     port: String,
     baud: u32,
 }
@@ -61,6 +65,8 @@ async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
     Json(StatusResponse {
         connected,
         busy: state.card.is_busy(),
+        payment_in_progress: state.card.is_payment_in_progress(),
+        reconnecting: state.card.is_reconnecting(),
         port: (*state.port_name).clone(),
         baud: state.baud,
     })
@@ -178,6 +184,17 @@ async fn payment(
     }
 }
 
+/// RAII-гард для итерации `reconnect_loop`: снимает `reconnecting` при любом
+/// выходе из тела цикла (включая `continue`). `busy` не трогает — этот флаг
+/// принадлежит payment/keepalive.
+struct ReconnectGuard(Arc<CardService>);
+
+impl Drop for ReconnectGuard {
+    fn drop(&mut self) {
+        self.0.finish_reconnect();
+    }
+}
+
 /// Переподключение к порту.
 async fn reconnect_loop(state: AppState) {
     let mut backoff = Duration::from_secs(2);
@@ -188,16 +205,12 @@ async fn reconnect_loop(state: AppState) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        tracing::info!("reconnect asquied busy");
+        tracing::info!("reconnect acquired");
 
-        // RAII: гарантированно освобождаем busy при выходе из итерации
-        struct Guard(Arc<CardService>);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                self.0.release();
-            }
-        }
-        let _guard = Guard(state.card.clone());
+        // RAII: гарантированно снимаем reconnecting при выходе из итерации —
+        // иначе любой `continue` залипший флаг навсегда и реконнект мёртв.
+        // busy НЕ трогаем: его держит payment/keepalive, а сам мы его не брали.
+        let _guard = ReconnectGuard(state.card.clone());
 
         // 2. host уже есть — порт жив, просто ждём (иначе hot-loop)
         {
@@ -234,7 +247,6 @@ async fn reconnect_loop(state: AppState) {
                 backoff = (backoff * 2).min(Duration::from_secs(60));
             }
         }
-        state.card.finish_reconnect();
     }
 }
 
@@ -334,5 +346,49 @@ async fn abort_payment(State(state): State<AppState>) -> Json<serde_json::Value>
     } else {
         state.card.clear_cancel();
         Json(serde_json::json!({"ok": true, "action": "already_idle"}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Регрессия P0-1: раньше Guard в reconnect_loop вызывал только `release()`,
+    /// и любой `continue` (host уже есть / порт занят) залипал `reconnecting`
+    /// навсегда → `try_start_reconnect()` всегда false → реконнект мёртв.
+    #[test]
+    fn reconnect_guard_clears_reconnecting_on_drop() {
+        let card = Arc::new(CardService::new());
+        assert!(card.try_start_reconnect());
+        assert!(card.is_reconnecting());
+        drop(ReconnectGuard(card.clone()));
+        assert!(!card.is_reconnecting());
+        // повторный захват должен пройти
+        assert!(card.try_start_reconnect());
+    }
+
+    /// `continue` внутри тела цикла тоже обязан снимать флаг.
+    #[test]
+    fn continue_path_does_not_leak_reconnecting() {
+        let card = Arc::new(CardService::new());
+        for _ in 0..3 {
+            assert!(
+                card.try_start_reconnect(),
+                "reconnecting залип после continue"
+            );
+            let _guard = ReconnectGuard(card.clone());
+            continue;
+        }
+        assert!(!card.is_reconnecting());
+    }
+
+    /// Гард не имеет права сбивать `busy`, удерживаемый payment/keepalive.
+    #[test]
+    fn reconnect_guard_does_not_touch_busy() {
+        let card = Arc::new(CardService::new());
+        assert!(card.try_acquire());
+        drop(ReconnectGuard(card.clone()));
+        assert!(card.is_busy(), "busy нельзя сбивать из reconnect");
+        card.release();
     }
 }
