@@ -367,6 +367,8 @@ impl CardHost {
 
         tracing::info!(port = %port_name, baud = baud_rate, "CARD port opened");
 
+        std::thread::sleep(Duration::from_millis(500));
+        
         Ok(CardHost {
             port,
             parser: CardFrameParser::new(),
@@ -429,7 +431,7 @@ impl CardHost {
 
         let packet = build_packet(&tlv, CardDirection::VmcToPos);
 
-        for attempt in 1..=3 {
+        for attempt in 1..=5 {
             tracing::info!(
                 attempt,
                 disc = "96FB",
@@ -440,7 +442,7 @@ impl CardHost {
             self.port.flush().map_err(io_err)?;
 
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(250) {
+            while start.elapsed() < Duration::from_millis(500) {
                 match self.poll_frame() {
                     Ok(Some(response_tlv)) => {
                         let mut is_idl = false;
@@ -547,6 +549,7 @@ impl CardHost {
                     }
                 }
             }
+            std::thread::sleep(Duration::from_millis(200));
         }
         Err("Не удалось получить ответ IDL после 3 попыток".to_string())
     }
