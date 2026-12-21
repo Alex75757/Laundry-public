@@ -305,45 +305,45 @@ async fn keepalive_loop(state: AppState) {
 /// `availability::check_card` видит `card_disconnected`.
 async fn port_watcher(state: AppState) {
     let port_path = (*state.port_name).clone();
-    let mut was_present = std::path::Path::new(&port_path).exists();
 
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let present = std::path::Path::new(&port_path).exists();
 
-        if was_present && !present {
-            tracing::warn!(
-                port = %port_path,
-                "port disappeared — dropping host so status() reports connected=false"
-            );
-            let mut guard = state.card.take_host().await;
-            guard.take(); // drop CardHost
+        // Не трогаем порт, если идёт оплата или keepalive
+        if state.card.is_busy() || state.card.is_payment_in_progress() {
+            continue;
         }
 
-        if !was_present && present {
-            // Порт появился — попробуем открыть сразу, не дожидаясь backoff reconnect_loop.
-            let host_present = {
-                let guard = state.card.take_host().await;
-                let has = guard.is_some();
-                if let Some(h) = guard {
-                    state.card.put_host(h).await;
-                }
-                has
-            };
-            if !host_present && !state.card.is_busy() {
-                match CardHost::new(&state.port_name, state.baud, state.card.cancel_handle()) {
-                    Ok(host) => {
-                        tracing::info!(port = %port_path, "port appeared — reopened immediately");
-                        state.card.put_host(host).await;
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "port appeared but open failed");
-                    }
+        // Пробуем открыть порт напрямую: при физически отключённом USB
+        // файл /dev/ttyUSB0 остаётся в контейнере (docker cgroup),
+        // но open() вернёт ошибку (ENODEV/EIO/ENXIO).
+        let ok = match serialport::new(&port_path, state.baud)
+            .timeout(Duration::from_millis(200))
+            .open()
+        {
+            Ok(mut port) => {
+                // Порт открылся — пробуем прочитать 1 байт с таймаутом.
+                // При вынутом USB read() вернёт ошибку (EIO/ENXIO), а не TimedOut.
+                use std::io::Read;
+                let mut buf = [0u8; 1];
+                match port.read(&mut buf) {
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => true,
+                    Err(_) => false,
                 }
             }
-        }
+            Err(_) => false,
+        };
 
-        was_present = present;
+        if !ok {
+            let mut guard = state.card.take_host().await;
+            if guard.take().is_some() {
+                tracing::warn!(
+                    port = %port_path,
+                    "port probe failed — dropping host so status() reports connected=false"
+                );
+            }
+        }
     }
 }
 
