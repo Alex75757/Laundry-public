@@ -293,6 +293,60 @@ async fn keepalive_loop(state: AppState) {
     }
 }
 
+/// Следит за наличием файла устройства `/dev/ttyUSB0` (или того, что в `CARD_SERIAL_PORT`).
+///
+/// Зачем: `keepalive_loop` шлёт IDL раз в `keepalive_secs` (терминал просит 600 с),
+/// поэтому физическое отключение USB `card-service` замечает только при следующей
+/// операции или keepalive — до 10 минут. Всё это время `/api/status` отдаёт
+/// `connected: true`, и киоск считает оплату картой доступной.
+///
+/// `port_watcher` проверяет `Path::exists` раз в 5 секунд и при исчезновении порта
+/// выбрасывает `host` из пула → `status()` отдаёт `connected: false` →
+/// `availability::check_card` видит `card_disconnected`.
+async fn port_watcher(state: AppState) {
+    let port_path = (*state.port_name).clone();
+    let mut was_present = std::path::Path::new(&port_path).exists();
+
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let present = std::path::Path::new(&port_path).exists();
+
+        if was_present && !present {
+            tracing::warn!(
+                port = %port_path,
+                "port disappeared — dropping host so status() reports connected=false"
+            );
+            let mut guard = state.card.take_host().await;
+            guard.take(); // drop CardHost
+        }
+
+        if !was_present && present {
+            // Порт появился — попробуем открыть сразу, не дожидаясь backoff reconnect_loop.
+            let host_present = {
+                let guard = state.card.take_host().await;
+                let has = guard.is_some();
+                if let Some(h) = guard {
+                    state.card.put_host(h).await;
+                }
+                has
+            };
+            if !host_present && !state.card.is_busy() {
+                match CardHost::new(&state.port_name, state.baud, state.card.cancel_handle()) {
+                    Ok(host) => {
+                        tracing::info!(port = %port_path, "port appeared — reopened immediately");
+                        state.card.put_host(host).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "port appeared but open failed");
+                    }
+                }
+            }
+        }
+
+        was_present = present;
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -320,6 +374,7 @@ async fn main() -> Result<()> {
 
     tokio::spawn(reconnect_loop(state.clone()));
     tokio::spawn(keepalive_loop(state.clone()));
+    tokio::spawn(port_watcher(state.clone()));  
 
     let app = Router::new()
         .route("/health", get(health))
