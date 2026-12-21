@@ -205,7 +205,7 @@ async fn reconnect_loop(state: AppState) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        tracing::info!("reconnect acquired");
+        tracing::debug!("reconnect acquired");
 
         // RAII: гарантированно снимаем reconnecting при выходе из итерации —
         // иначе любой `continue` залипший флаг навсегда и реконнект мёртв.

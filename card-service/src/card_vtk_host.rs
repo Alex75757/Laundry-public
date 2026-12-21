@@ -613,10 +613,18 @@ impl CardHost {
                         }
                     }
 
-                    if is_vrp {
-                        // Карта приложена → отмена больше невозможна
-                        self.cancel_requested.store(false, Ordering::Release);
+                    // Посторонний кадр (задержавшийся IDL/STATUS) не трогает
+                    // operation_number и не трактуется как ответ VRP.
+                    if !is_vrp {
+                        tracing::debug!(
+                            response_hex = %hex(&response_tlv),
+                            "VRP: ignoring non-VRP frame"
+                        );
+                        continue;
                     }
+
+                    // Карта приложена → отмена больше невозможна
+                    self.cancel_requested.store(false, Ordering::Release);
 
                     if let Some(n) = op_in_response {
                         self.operation_number = n;
@@ -762,64 +770,5 @@ impl CardHost {
             Some(approved) => Ok(approved),
             None => Err("Таймаут ожидания результата FIN".to_string()),
         }
-    }
-    fn send_status_and_check(&mut self) -> Result<(), String> {
-        let tlv = encode_tlv(0x12, b"STATUS");
-        let packet = build_packet(&tlv, CardDirection::VmcToPos);
-
-        tracing::debug!(packet = %hex(&packet), "sending STATUS request");
-
-        self.port.write_all(&packet).map_err(io_err)?;
-        self.port.flush().map_err(io_err)?;
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            match self.poll_frame() {
-                Ok(Some(response_tlv)) => {
-                    // 1. Логируем сырой hex
-                    tracing::debug!(response_hex = %hex(&response_tlv), "STATUS raw response");
-
-                    // 2. Парсим TLV и ищем тег 0x12
-                    let params = parse_tlv(&response_tlv);
-                    for (tag, val) in &params {
-                        if *tag == 0x12 {
-                            if let Ok(s) = std::str::from_utf8(val) {
-                                // 3. Расшифровываем: "STATE=READY" или просто "READY"
-                                let state = s.split('=').last().unwrap_or(s).trim();
-
-                                // 4. Логируем расшифрованный статус
-                                tracing::info!(
-                                    raw = %s,
-                                    state = %state,
-                                    "STATUS decoded"
-                                );
-
-                                if state == "READY" {
-                                    return Ok(());
-                                } else {
-                                    tracing::warn!(state = %state, "terminal is not READY");
-                                    return Err(format!("terminal not ready: STATE={state}"));
-                                }
-                            }
-                        }
-                    }
-
-                    // 5. Если тег 0x12 не найден — логируем все теги для отладки
-                    tracing::warn!(
-                        tags = ?params.iter().map(|(t, _)| format!("{:02X}", t)).collect::<Vec<_>>(),
-                        "STATUS response has no 0x12 tag"
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    if is_io_err(&e) {
-                        return Err(e);
-                    }
-                    tracing::debug!(error = %e, "STATUS read attempt failed")
-                }
-            }
-        }
-
-        Err("timeout waiting for STATUS response".to_string())
     }
 }
