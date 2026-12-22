@@ -13,7 +13,7 @@ impl Printer {
         let port = serialport
             ::new(port_name, 115_200)
             .timeout(Duration::from_millis(500))
-            .flow_control(FlowControl::Hardware)
+            .flow_control(FlowControl::None)
             .open()?;
         Ok(Self { port })
     }
