@@ -243,6 +243,7 @@ services:
       context: .
       dockerfile: Dockerfile.printer
     container_name: printer
+    privileged: true #а иначе не хочет запускаться
     volumes:
       - /dev:/dev:rw
     group_add:
