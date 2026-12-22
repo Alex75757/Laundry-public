@@ -19,16 +19,13 @@ impl Printer {
     }
 
     pub fn probe(&mut self) -> Result<(), String> {
-        let fd = self.port.as_raw_fd();
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN | libc::POLLOUT,
-            revents: 0,
-        };
-        let ret = unsafe { libc::poll(&mut pfd, 1, 0) }; // 非阻塞
-        if ret > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0 {
-            return Err("io: device disconnected (poll HUP/ERR)".to_string());
-        }
+        // CTS：如果设备断开，这里会返回 Err(NoDevice)
+        let cts = self.port.read_clear_to_send().map_err(|e| format!("io: {e}"))?;
+
+        // DSR
+        let dsr = self.port.read_data_set_ready().map_err(|e| format!("io: {e}"))?;
+
+        let _ = (cts, dsr);
         Ok(())
     }
 
