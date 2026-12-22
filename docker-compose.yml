@@ -243,8 +243,8 @@ services:
       context: .
       dockerfile: Dockerfile.printer
     container_name: printer
-    devices:
-      - "${PRINTER_PORT:-/dev/ttyS4}:${PRINTER_PORT:-/dev/ttyS4}"
+    volumes:
+      - /dev:/dev:rw
     group_add:
       - dialout
     environment:
