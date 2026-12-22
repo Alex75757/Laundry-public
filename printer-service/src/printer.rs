@@ -18,19 +18,19 @@ impl Printer {
         Ok(Self { port })
     }
 
-    /// Лёгкая проверка живости порта через уже открытый fd.
-    ///
-    /// `bytes_to_read()` — это ioctl(TIOCINQ). На отвалившемся USB
-    /// обычно возвращает ошибку. Если ioctl прошёл, дополнительно
-    /// пробуем неблокирующее чтение: `EIO`/`ENODEV` → порт мёртв,
-    /// `TimedOut` → данных нет, но порт жив.
     pub fn probe(&mut self) -> Result<(), String> {
-        self.port
-            .bytes_to_read()
-            .map_err(|e| format!("io: {e}"))?;
+        // Сначала проверяем через bytes_to_read
+        self.port.bytes_to_read().map_err(|e| format!("io: {e}"))?;
 
         let mut buf = [0u8; 1];
         match self.port.read(&mut buf) {
+            Ok(0) => {
+                // read вернул 0 — подозрение на отключение USB, проверяем через ioctl
+                // TIOCMGET: при нормальном соединении возвращает статус Modem,
+                // при отключении возвращает -1, errno = ENODEV
+                // В Rust serialport нет прямого TIOCMGET, нужен libc
+                Err("io: device disconnected (read returned 0)".to_string())
+            }
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(()),
             Err(e) => Err(format!("io: {e}")),
