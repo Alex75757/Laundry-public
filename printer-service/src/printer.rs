@@ -19,13 +19,49 @@ impl Printer {
     }
 
     pub fn probe(&mut self) -> Result<(), String> {
-        // CTS：如果设备断开，这里会返回 Err(NoDevice)
-        let cts = self.port.read_clear_to_send().map_err(|e| format!("io: {e}"))?;
+        // 1. Отправить DLE EOT 2 (статус офлайн)
+        let cmd = [0x10u8, 0x04, 0x02];
+        self.port.write_all(&cmd).map_err(|e| format!("io: {e}"))?;
+        self.port.flush().map_err(|e| format!("io: {e}"))?;
 
-        // DSR
-        let dsr = self.port.read_data_set_ready().map_err(|e| format!("io: {e}"))?;
+        // 2. Прочитать 1 байт ответа с таймаутом
+        let mut buf = [0u8; 1];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
 
-        let _ = (cts, dsr);
+        loop {
+            match self.port.read(&mut buf) {
+                Ok(1) => {
+                    break;
+                } // получен 1 байт
+                Ok(0) => {
+                    return Err("io: device disconnected (EOF)".to_string());
+                }
+                Ok(_) => {
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err("io: no response to DLE EOT (printer offline?)".to_string());
+                    }
+                }
+                Err(e) => {
+                    return Err(format!("io: {e}"));
+                }
+            }
+        }
+
+        // 3. Расшифровать статус
+        let status = buf[0];
+        let cover_open = (status & 0x04) != 0;
+        let paper_out = (status & 0x20) != 0;
+
+        if cover_open {
+            return Err("printer: cover open".to_string());
+        }
+        if paper_out {
+            return Err("printer: paper out".to_string());
+        }
+
         Ok(())
     }
 
