@@ -386,7 +386,9 @@ impl CardHost {
     }
 
     pub fn probe(&mut self) -> Result<(), String> {
-        self.port.clear(ClearBuffer::All).map_err(io_err)
+        self.port
+            .clear(ClearBuffer::All)
+            .map_err(|e| io_err(std::io::Error::new(std::io::ErrorKind::Other, e)))
     }
 
     /// Прочитать один чанк с порта и попробовать извлечь кадр.
