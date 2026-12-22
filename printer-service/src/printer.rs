@@ -2,7 +2,7 @@ use serialport::{ SerialPort, FlowControl };
 use std::io::{ Read, Write };
 use std::sync::Arc;
 use tokio::sync::Mutex;
-
+use std::os::unix::io::AsRawFd;
 pub struct Printer {
     port: Box<dyn SerialPort>,
 }
@@ -19,22 +19,17 @@ impl Printer {
     }
 
     pub fn probe(&mut self) -> Result<(), String> {
-        // Сначала проверяем через bytes_to_read
-        self.port.bytes_to_read().map_err(|e| format!("io: {e}"))?;
-
-        let mut buf = [0u8; 1];
-        match self.port.read(&mut buf) {
-            Ok(0) => {
-                // read вернул 0 — подозрение на отключение USB, проверяем через ioctl
-                // TIOCMGET: при нормальном соединении возвращает статус Modem,
-                // при отключении возвращает -1, errno = ENODEV
-                // В Rust serialport нет прямого TIOCMGET, нужен libc
-                Err("io: device disconnected (read returned 0)".to_string())
-            }
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(()),
-            Err(e) => Err(format!("io: {e}")),
+        let fd = self.port.as_raw_fd();
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN | libc::POLLOUT,
+            revents: 0,
+        };
+        let ret = unsafe { libc::poll(&mut pfd, 1, 0) }; // 非阻塞
+        if ret > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0 {
+            return Err("io: device disconnected (poll HUP/ERR)".to_string());
         }
+        Ok(())
     }
 
     /// Печать готового ESC/POS-буфера.
