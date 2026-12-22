@@ -37,8 +37,18 @@ async fn print(
     })))
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status": "ok", "service": "laundry-printer"}))
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let mut p = state.printer.lock().await;
+    let (ready, error) = match p.probe() {
+        Ok(()) => (true, None),
+        Err(e) => (false, Some(e)),
+    };
+    Json(serde_json::json!({
+        "status": if ready { "ok" } else { "degraded" },
+        "service": "laundry-printer",
+        "ready": ready,
+        "error": error,
+    }))
 }
 
 #[tokio::main]
@@ -90,7 +100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/print", post(print))
         .route("/health", get(health))
-        .with_state(state);
+        .with_state(state.clone());
 
     // ── Адрес HTTP-сервера из env (в Docker: 0.0.0.0:3001) ──
     let addr = std::env::var("PRINTER_ADDR").unwrap_or_else(|_| "0.0.0.0:3001".to_string());

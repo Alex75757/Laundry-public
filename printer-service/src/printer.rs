@@ -16,6 +16,13 @@ impl Printer {
             .open()?;
         Ok(Self { port })
     }
+    /// Лёгкая проверка живости порта через уже открытый fd.
+    /// Не пишет в принтер, только tcflush. На отвалившемся USB — Err.
+    pub fn probe(&mut self) -> Result<(), String> {
+        self.port
+            .clear(serialport::ClearBuffer::All)
+            .map_err(|e| format!("io: {e}"))
+    }
 
     /// Печать готового ESC/POS-буфера.
     /// ESC @ (reset) → пауза → bytes → пауза → flush.
