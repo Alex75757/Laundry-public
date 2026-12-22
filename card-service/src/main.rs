@@ -301,75 +301,34 @@ async fn keepalive_loop(state: AppState) {
     }
 }
 
-/// Следит за наличием файла устройства `/dev/ttyUSB0` (или того, что в `CARD_SERIAL_PORT`).
-///
-/// Зачем: `keepalive_loop` шлёт IDL раз в `keepalive_secs` (терминал просит 600 с),
-/// поэтому физическое отключение USB `card-service` замечает только при следующей
-/// операции или keepalive — до 10 минут. Всё это время `/api/status` отдаёт
-/// `connected: true`, и киоск считает оплату картой доступной.
-///
-/// `port_watcher` проверяет `Path::exists` раз в 5 секунд и при исчезновении порта
-/// выбрасывает `host` из пула → `status()` отдаёт `connected: false` →
-/// `availability::check_card` видит `card_disconnected`.
 async fn port_watcher(state: AppState) {
-    let port_path = (*state.port_name).clone();
-    let mut was_ok = true;
-
     loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
 
-        if state.card.is_busy() || state.card.is_payment_in_progress() {
+        // Во время оплаты порт занят (host вне пула) — не мешаем.
+        // payment сам получит io-ошибку при write_all и выбросит host.
+        if state.card.is_payment_in_progress() {
             continue;
         }
 
-        let ok = match
-            serialport::new(&port_path, state.baud).timeout(Duration::from_millis(200)).open()
-        {
-            Ok(mut port) => {
-                use std::io::Read;
-                let mut buf = [0u8; 1];
-                match port.read(&mut buf) {
-                    Ok(_) => true,
-                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => true,
-                    Err(_) => false,
-                }
-            }
-            Err(_) => false,
+        // Берём host из пула. Если его нет — либо идёт оплата/keepalive,
+        // либо реконнект уже в процессе; ничего не делаем.
+        let host_opt = state.card.take_host().await;
+        let Some(mut host) = host_opt else {
+            continue;
         };
 
-        if !ok && was_ok {
-            // Порт пропал — выбрасываем host
-            let mut guard = state.card.take_host().await;
-            if guard.take().is_some() {
-                tracing::warn!(port = %port_path, "port lost — dropping host");
+        match host.probe() {
+            Ok(()) => {
+                state.card.put_host(host).await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "CARD port probe failed — dropping host");
+                // host не возвращаем в пул: status() начнёт отдавать
+                // connected=false, reconnect_loop поднимет порт заново.
+                drop(host);
             }
         }
-
-        if ok && !was_ok {
-            // Порт появился — если host ещё нет, пробуем открыть и восстановить
-            let host_present = {
-                let guard = state.card.take_host().await;
-                let has = guard.is_some();
-                if let Some(h) = guard {
-                    state.card.put_host(h).await;
-                }
-                has
-            };
-
-            if !host_present {
-                match CardHost::new(&port_path, state.baud, state.card.cancel_handle()) {
-                    Ok(host) => {
-                        tracing::info!(port = %port_path, "port appeared — host restored");
-                        state.card.put_host(host).await;
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "port appeared but host open failed");
-                    }
-                }
-            }
-        }
-
-        was_ok = ok;
     }
 }
 

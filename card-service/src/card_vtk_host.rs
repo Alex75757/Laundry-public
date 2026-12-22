@@ -385,6 +385,10 @@ impl CardHost {
         self.keepalive_secs
     }
 
+    pub fn probe(&mut self) -> Result<(), String> {
+        self.port.clear(ClearBuffer::All).map_err(io_err)
+    }
+
     /// Прочитать один чанк с порта и попробовать извлечь кадр.
     /// Возвращает Some(tlv) при валидном кадре, None — если данных мало
     /// (нужно ещё читать) или чанк пуст.
