@@ -17,7 +17,7 @@ impl Printer {
             .open()?;
         Ok(Self { port })
     }
-    fn io_err(e: std::io::Error) -> String {
+    pub fn io_err(e: std::io::Error) -> String {
     format!("io: {e}")
 }
     /// Лёгкая проверка живости порта через уже открытый fd.
