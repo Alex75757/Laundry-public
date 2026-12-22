@@ -1,5 +1,5 @@
 use serialport::{ SerialPort, FlowControl };
-use std::io::Write;
+use std::io::{ Read, Write };
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -17,17 +17,23 @@ impl Printer {
             .open()?;
         Ok(Self { port })
     }
-    pub fn io_err(e: std::io::Error) -> String {
-    format!("io: {e}")
-}
+
     /// Лёгкая проверка живости порта через уже открытый fd.
-    /// Не пишет в принтер, только tcflush. На отвалившемся USB — Err.
+    ///
+    /// `bytes_to_read()` — это ioctl(TIOCINQ). На отвалившемся USB
+    /// обычно возвращает ошибку. Если ioctl прошёл, дополнительно
+    /// пробуем неблокирующее чтение: `EIO`/`ENODEV` → порт мёртв,
+    /// `TimedOut` → данных нет, но порт жив.
     pub fn probe(&mut self) -> Result<(), String> {
-        // bytes_to_read — это ioctl(TIOCINQ), на отключенном устройстве
-        // обычно возвращает ошибку
-        match self.port.bytes_to_read() {
+        self.port
+            .bytes_to_read()
+            .map_err(|e| format!("io: {e}"))?;
+
+        let mut buf = [0u8; 1];
+        match self.port.read(&mut buf) {
             Ok(_) => Ok(()),
-            Err(e) => Err(io_err(std::io::Error::new(std::io::ErrorKind::Other, e))),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(()),
+            Err(e) => Err(format!("io: {e}")),
         }
     }
 
