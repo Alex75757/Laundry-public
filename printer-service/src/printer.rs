@@ -17,6 +17,9 @@ impl Printer {
             .open()?;
         Ok(Self { port })
     }
+    fn io_err(e: std::io::Error) -> String {
+    format!("io: {e}")
+}
     /// Лёгкая проверка живости порта через уже открытый fd.
     /// Не пишет в принтер, только tcflush. На отвалившемся USB — Err.
     pub fn probe(&mut self) -> Result<(), String> {
