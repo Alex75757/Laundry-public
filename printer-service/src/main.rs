@@ -55,25 +55,38 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     }))
 }
 
-/// Фоновый health-check: раз в 3 секунды берёт Mutex, вызывает probe(),
-/// обновляет AtomicBool и last_error. Если probe() завис — /health всё равно
-/// отвечает (читает последнее известное значение), а не блокируется.
 async fn probe_loop(state: AppState) {
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
 
-        // Берём Mutex. Если /print сейчас печатает — ждём, это нормально.
-        // Но /health не ждёт: он читает AtomicBool.
-        let mut p = state.printer.lock().await;
-        match p.probe() {
-            Ok(()) => {
+        let printer = state.printer.clone();
+        let result = tokio::time::timeout(
+            Duration::from_millis(1500), // 3 попытки × 300 мс + запас
+            tokio::task::spawn_blocking(move || {
+                let mut p = printer.blocking_lock();
+                p.probe()
+            }),
+        ).await;
+
+        match result {
+            Ok(Ok(Ok(()))) => {
                 state.ready.store(true, Ordering::Release);
                 *state.last_error.lock().unwrap() = None;
             }
-            Err(e) => {
+            Ok(Ok(Err(e))) => {
                 tracing::warn!(error = %e, "probe failed");
                 state.ready.store(false, Ordering::Release);
                 *state.last_error.lock().unwrap() = Some(e);
+            }
+            Ok(Err(join_err)) => {
+                tracing::error!(error = %join_err, "probe task panicked");
+                state.ready.store(false, Ordering::Release);
+                *state.last_error.lock().unwrap() = Some(format!("probe join error: {join_err}"));
+            }
+            Err(_) => {
+                tracing::warn!("probe timed out");
+                state.ready.store(false, Ordering::Release);
+                *state.last_error.lock().unwrap() = Some("probe timed out".to_string());
             }
         }
     }
