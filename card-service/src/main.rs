@@ -233,7 +233,12 @@ async fn reconnect_loop(state: AppState) {
                 match host.send_idl_and_wait() {
                     Ok(()) => {
                         state.card.set_terminal_state(host.terminal_state());
-                        tracing::info!(..., "CARD port reopened and terminal READY");
+                        tracing::info!(
+                            port = %state.port_name,
+                            baud = state.baud,
+                            terminal_state = %host.terminal_state(),
+                            "CARD port reopened and terminal READY"
+                        );
                         state.card.put_host(host).await;
                         backoff = Duration::from_secs(2);
                     }
