@@ -1,19 +1,68 @@
 ﻿# Laundry Kiosk / Laundry-LLM
 
-Backend and infrastructure for a self-service laundry: machine control over MQTT, payments (card/cash), admin panel, kiosk UI, fiscalization, and monitoring.
+Backend и инфраструктура самообслуживания прачечной: управление машинами по MQTT (TLS + Dynamic Security), оплата картой и наличными, фискализация МодульКасса, админ-панель, киоск и мониторинг.
 
-## Stack
+## Возможности
 
-- **Backend:** Rust (`axum`, `sqlx`, `tokio`, `rumqttc`) — service `app` (`laundry-stats`)
-- **DB:** PostgreSQL 16 + `pg_cron` + `pg_partman` (monthly partitions for `machine_events`)
-- **MQTT:** Mosquitto with Dynamic Security (TLS)
-- **Frontend:** Vue 3 + Vite
-  - Admin SPA (`frontend/`, served by `app`/nginx admin image)
-  - Kiosk SPA (`frontend/src/kiosk/`, served by `kiosk` container)
-- **Hardware/services:** `cashcode-service`, `printer-service`, `card-service`
-- **Monitoring:** Prometheus + Grafana
+### Киоск
 
-## Architecture
+- Пошаговый сценарий: выбор машины → программа → длительность → способ оплаты → результат.
+- Показывает только машины с активным подключением к MQTT-брокеру, статусы «свободна/занята» обновляются каждые 5 с.
+- Проверка доступности оплаты отдельно для карты и наличных (контейнер, оборудование, занятость/идущая оплата, ошибки) с понятными причинами и блокировкой кнопки.
+- 9 языков интерфейса: `ru` (по умолчанию), `en`, `de`, `zh`, `ja`, `kk`, `tg`, `uz`, `tr`; выбранный язык сохраняется в браузере.
+- Документы «Правила» и «Оферта» во всплывающем окне с прокруткой (на всех языках) и реквизиты компании из настроек.
+- Оплата картой: запуск на терминале, ожидание с таймером, обработка отказа/ошибки/недоступности терминала, отдельное состояние «оплачено, но не запущено», автозакрытие ошибок.
+- Оплата наличными: приём купюр с прогрессом и таймером, только один активный cash-заказ, отмена с возвратом купюры, очистка зависших заказов по TTL.
+- Результат: статус заказа, фискальный QR-код, печать чека, автозакрытие экрана.
+
+### Оплата и фискализация
+
+- `card-service` — работа с банковским терминалом по serial (порт/скорость настраиваются), переподключение с backoff, статусы `connected`, `busy`, `payment_in_progress`, `reconnecting`.
+- `cashcode-service` — приём наличных через купюроприёмник (`/api/status`, `/api/enable`, `/api/disable`, `/api/return`, `/api/reset`); `app` опрашивает его каждые 1.5 с.
+- МодульКасса — фоновый воркер фискализации: создание и проверка чеков, статусы `fiscal_status`, попытки/ошибки, фискальный QR; печать через `printer-service`; опция печати при сбое фискализации (`ALLOW_PRINT_ON_FISCAL_FAIL`).
+- Эмулятор оплаты `/emulator/pay/{payment_id}` и `/emulator/webhook` для проверки карточного сценария без терминала.
+- Запуск машины после оплаты: события `payment_received` и команда `start`; при ошибке MQTT/недоступности машины — `start_retry` (30 с / 2 мин / 10 мин) и статус `exhausted` после 3 попыток.
+- Если терминал недоступен, card-заказ остаётся `pending` (оплата могла пройти) до действий пользователя; при отказе терминала заказ `failed`, машина освобождается.
+
+### Машины и MQTT
+
+- Реестр машин: создание/редактирование/удаление, архив и восстановление, ручное освобождение зависшей `busy`-машины.
+- Автоматический провижининг MQTT-клиента при создании машины (Dynamic Security: пользователь, роль, ACL через отдельный `provisioner`); пароль хранится в БД зашифрованным AES-256-GCM (`SECRET_KEY`).
+- TLS MQTT (`MQTT_PORT`, по умолчанию 8883): подписка на `laundry/+/events`, команды в `laundry/{id}/commands`.
+- События `heartbeat`, `cycle_started`, `cycle_finished`, `cycle_failed`: идемпотентная запись в партиционированную `machine_events`, обновление `machine_last_seen`, освобождение машины по завершении цикла.
+- Столбец «Связь» в админке: онлайн/офлайн по данным Mosquitto `listClients` (адрес/ошибка), автоопрос каждые 10 с; киоск скрывает машины без подключения.
+- Эмулятор ESP32 (`emulator/`, контейнеры `esp32-emulator-1/2`) для проверки полного цикла без железа.
+
+### Админ-панель
+
+- Дашборд: циклы, минуты, выручка, график по дням и машинам, статистика по программам и длительностям, фильтр по датам и машине.
+- Машины: CRUD, архив/восстановление, ручное освобождение, MQTT-пароль, статус связи.
+- Программы и прайс: программы (коэффициент, фиксированная длительность, активность), длительности (базовая цена), округление (`ceil`/`round`/`none`, шаг), сортировка.
+- Сервисы: статусы принтера, купюроприёмника, картридера и контейнеров, перезапуск сервисов и контейнеров.
+- Настройки: реквизиты компании (название, ИНН, адрес, ККТ, телефон, сайт), часовой пояс чеков, параметры МодульКассы (URL, логин, пароль, retail point UUID), одноразовая ассоциация и статус credentials.
+- Роли `admin` (изменения) и `viewer` (просмотр); регистрация по `ADMIN_REGISTRATION_KEY`.
+
+### Безопасность, мониторинг, надёжность
+
+- JWT RS256 в httpOnly cookie, CSRF double-submit для изменяющих запросов, rate limiting на `/auth/*`.
+- Отдельный контур киоска: `/api/kiosk/*` требует `X-Kiosk-Token` и недоступен через админский прокси.
+- `/health`, `/readyz` (проверка покрытия партиций `machine_events`), `/metrics` в формате Prometheus; Prometheus и Grafana в compose.
+- Партиционирование `machine_events` по месяцам (`pg_partman` + `pg_cron`), перенос старых партиций в схему `archive`.
+- Фоновые воркеры: `start_retry`, `cash_handler`, `card_handler` (очистка stale pending), фискальный воркер, очистка по TTL.
+
+## Стек
+
+- **Backend:** Rust (`axum`, `sqlx`, `tokio`, `rumqttc`) — сервис `app` (`laundry-stats`).
+- **DB:** PostgreSQL 16 + `pg_cron` + `pg_partman`.
+- **MQTT:** Mosquitto с Dynamic Security и TLS.
+- **Frontend:** Vue 3 + Vite:
+  - админка `frontend/` (собирается в `dist/`, раздаётся nginx);
+  - киоск `frontend/src/kiosk/` (собирается в `dist-kiosk/`, раздаётся nginx).
+- **Оборудование и сервисы:** `cashcode-service`, `printer-service`, `card-service`.
+- **Мониторинг:** Prometheus + Grafana.
+- **CI/CD:** GitHub Actions (self-hosted runner).
+
+## Архитектура
 
 ```text
 [Admin browser] --HTTP :8080--> [admin nginx] --/api /auth /stats /emulator-->+
@@ -33,22 +82,14 @@ Backend and infrastructure for a self-service laundry: machine control over MQTT
                                                           SQLx <-----+    |    |    |    +-----> HTTP: printer-service
                                                                          |    |    |
                                                                          |    |    +----------> HTTP: card-service
-                                                                         |    +---------------> HTTP: cashcode-web/service
+                                                                         |    +---------------> HTTP: cashcode-service
                                                                          |
                                                       MQTT TLS :8883 <---+---> [mosquitto (Dynamic Security)]
-                                                                         |            ^
-                                                                         |            |
-                                                                         +------------+
-                                                           publish: laundry/{id}/commands
-                                                           subscribe: laundry/+/events
-
-                                                              +-----------------------------+
-                                                              | ESP32 emulator / machine    |
-                                                              | subscribes commands         |
-                                                              | publishes cycle/heartbeat   |
-                                                              +--------------+--------------+
-                                                                             |
-                                                                             +--> MQTT broker
+                                                                                     ^
+                                                                                     |
+                                                                          ESP32 / эмулятор машины
+                                                                          subscribe: laundry/{id}/commands
+                                                                          publish:   laundry/{id}/events
 
 +-----------+      SQL       +---------------------------+
 | migrate   +--------------->| PostgreSQL                |
@@ -58,110 +99,51 @@ Backend and infrastructure for a self-service laundry: machine control over MQTT
 [app /metrics] --scrape--> [Prometheus :9090] --query--> [Grafana :3000]
 ```
 
-## Repository layout
+## Структура репозитория
 
-- `src/` — Rust backend (`http.rs` admin API, `kiosk.rs` kiosk API, `mqtt.rs`, `db.rs`, `pricing.rs`, `fiscal.rs`, etc.)
-- `frontend/` — Vue admin + kiosk frontends
-- `migrations/` — SQLx migrations
-- `mosquitto/` — Mosquitto config/certs source
-- `prometheus/` — Prometheus config
-- `emulator/` — ESP32 emulator
-- `docker-compose.yml` / `Dockerfile*` — container setup
-- `setup-ubuntu.sh` — Ubuntu deployment/bootstrap script
+- `src/` — Rust-бэкенд (`http.rs` админ-API, `kiosk.rs` API киоска, `mqtt.rs`, `db.rs`, `pricing.rs`, `fiscal.rs` и др.)
+- `frontend/` — Vue-админка и киоск
+- `migrations/` — SQLx-миграции
+- `mosquitto/` — конфиг и сертификаты Mosquitto
+- `prometheus/` — конфиг Prometheus
+- `emulator/` — эмулятор ESP32
+- `scripts/smoke.md` — smoke-проверки на стенде
+- `setup-ubuntu.sh` — первичная настройка стенда Ubuntu Desktop
+- `DEPLOY.md` — пошаговое развёртывание, запуск, обновление и прошивка ESP32
+- `PAGES.md` — краткое описание страниц админки и экранов киоска
 
-## Services (Docker Compose)
+## Сервисы Docker Compose
 
-| Service | Purpose | Default port |
+| Сервис | Назначение | Порт |
 |---|---|---|
-| `postgres` | PostgreSQL | `127.0.0.1:5432` |
-| `mosquitto` | MQTT broker (TLS) | `${MQTT_PORT:-8883}` |
-| `migrate` | one-shot DB migrations | - |
-| `app` | Rust backend/API | internal `8080` |
-| `admin` | Admin web UI (nginx) | `8080` |
-| `kiosk` | Kiosk web UI (nginx) | `8081` |
-| `cashcode-service` | Cash validator bridge | internal |
-| `printer-service` | Receipt printer API | `3001` |
-| `card-service` | Card terminal API | `127.0.0.1:3002` |
-| `prometheus` | Metrics scrape/storage | `127.0.0.1:9090` |
-| `grafana` | Dashboards | `127.0.0.1:3000` |
-| `esp32-emulator-1/2` | Machine emulators | - |
+| `postgres` | PostgreSQL + pg_cron | `127.0.0.1:5432` |
+| `mosquitto` | MQTT-брокер (TLS, Dynamic Security) | `${MQTT_PORT:-8883}` |
+| `migrate` | одноразовые миграции БД | — |
+| `app` | Rust-бэкенд/API | внутренний `8080` |
+| `admin` | админка (nginx) | `8080` |
+| `kiosk` | киоск (nginx) | `8081` |
+| `cashcode-service` | приём наличных (купюроприёмник) | устройство `/dev/ttyS5` |
+| `printer-service` | печать чеков | `3001` |
+| `card-service` | банковский картридер | `127.0.0.1:3002` |
+| `prometheus` | сбор метрик | `127.0.0.1:9090` |
+| `grafana` | дашборды | `127.0.0.1:3000` |
+| `esp32-emulator-1/2` | эмуляторы машин | — |
 
-## Requirements
+## Развёртывание и запуск
 
-- Docker + Docker Compose v2
-- OpenSSL (cert/key generation)
-- Rust toolchain (for local backend dev)
-- Node.js/npm (for local frontend dev)
+- **Стенд (Ubuntu Desktop):** пошаговый порядок развёртывания, запуска, настройки и обновления — [`DEPLOY.md`](DEPLOY.md). Первичная настройка автоматизирована скриптом [`setup-ubuntu.sh`](setup-ubuntu.sh).
+- **Проверка после запуска:** [`scripts/smoke.md`](scripts/smoke.md).
 
-## Configuration
+### Локальная разработка
 
-Create `.env` in the project root (used by Docker Compose / app). Required values include:
-
-```env
-POSTGRES_PASSWORD=...
-MQTT_USERNAME=laundry-stats
-MQTT_PASSWORD=...
-MQTT_PROVISIONER_USERNAME=provisioner
-MQTT_PROVISIONER_PASSWORD=...
-MQTT_ADMIN_PASSWORD=...
-ADMIN_REGISTRATION_KEY=...
-SECRET_KEY=<base64, 32 bytes when decoded>
-KIOSK_TOKEN=...
-JWT_PRIVATE_KEY_PATH=/app/keys/jwt_private.pem
-JWT_PUBLIC_KEY_PATH=/app/keys/jwt_public.pem
-```
-
-For kiosk frontend build/dev, set `frontend/.env`:
-
-```env
-VITE_KIOSK_TOKEN=<same as KIOSK_TOKEN>
-```
-
-Notes:
-- `SECRET_KEY` must decode to exactly 32 bytes.
-- `MQTT_*_PASSWORD` and `ADMIN_REGISTRATION_KEY` should be strong (>= 12 chars).
-- Mosquitto TLS certs and JWT keys must be prepared and mounted via named volumes (see `setup-ubuntu.sh` / `README.md.old`).
-
-## Quick start (Docker)
-
-1. Prepare `.env` and `frontend/.env`.
-2. Generate Mosquitto certs (`mosquitto/certs`) and JWT keys (`keys/`).
-3. Initialize Mosquitto Dynamic Security config (`mosquitto/config/dynamic-security.json`).
-4. Fill named volumes (`mosquitto_*`, `app_certs`, `app_keys`, `prometheus_config`).
-5. Start services:
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-6. Provision MQTT clients/roles (`laundry-stats`, `provisioner`) in Mosquitto Dynamic Security.
-7. Create first admin:
-
-```bash
-curl -X POST http://localhost:8080/auth/register \
-  -H "Content-Type: application/json" \
-  -H "X-Admin-Key: <ADMIN_REGISTRATION_KEY>" \
-  -d '{"username":"admin","password":"strongPass123","role":"admin"}'
-```
-
-For a full step-by-step deployment/runbook (Windows/Ubuntu, volumes, provisioning, troubleshooting), see `README.md.old`.
-
-## Local development
-
-### Backend
+Backend:
 
 ```bash
 cargo run
-```
-
-Run migrations only:
-
-```bash
 cargo run -- migrate
 ```
 
-### Admin frontend
+Админка:
 
 ```bash
 cd frontend
@@ -169,90 +151,79 @@ npm install
 npm run dev
 ```
 
-Vite dev server proxies API/auth routes to `http://localhost:8080` (see `frontend/vite.config.js`).
-
-### Kiosk frontend
+Киоск:
 
 ```bash
 cd frontend
 npx vite --config vite.kiosk.config.js
 ```
 
-## ESP32 firmware flashing (PlatformIO)
+Vite dev server проксирует API на `http://localhost:8080` (см. `frontend/vite.config.js`).
 
-Use this for the real ESP32 machine controller firmware (a separate PlatformIO project). `emulator/` in this repo is a server-side MQTT emulator, not ESP32 firmware.
+## Конфигурация
 
-1. Install [PlatformIO Core](https://platformio.org/install/cli) (`pip install platformio`) or VS Code + PlatformIO IDE.
-2. Open the firmware project and configure `platformio.ini` / firmware secrets (Wi-Fi, MQTT host/port, machine ID, MQTT credentials, TLS CA/cert as required).
-3. Connect ESP32 by USB and find the serial port:
+Основные переменные `.env` в корне (полный набор и порядок первичной настройки — в [`DEPLOY.md`](DEPLOY.md)):
 
-```bash
-pio device list
-```
+- **БД и MQTT:** `POSTGRES_PASSWORD`, `MQTT_PORT`, `MQTT_TOPIC`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_PROVISIONER_USERNAME`, `MQTT_PROVISIONER_PASSWORD`, `MQTT_ADMIN_PASSWORD`, `MQTT_IP`
+- **Безопасность:** `SECRET_KEY` (32 байта после base64), `KIOSK_TOKEN`, `ADMIN_REGISTRATION_KEY`, `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH`, `COOKIE_SECURE`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`
+- **Сервисы и оборудование:** `CASHCODE_WEB_URL`, `LAUNDRY_PRINTER_URL`, `CARD_SERVICE_URL`, `CARD_TIMEOUT_MS`, `PRINTER_PORT`, `CASHCODE_PORT`, `CARD_SERIAL_PORT`, `CARD_SERIAL_BAUD`
+- **Поведение:** `OPERATION_TTL_SECS`, `CYCLE_DURATION_IN_SECONDS`, `ALLOW_PRINT_ON_FISCAL_FAIL`, `LOCATION_SLUG`, `COMPANY_NAME`, `RUST_LOG`
+- **Эмуляторы:** `EMULATOR_MACHINE_NAME_1/2`, `EMULATOR_MACHINE_PASSWORD_1/2`
 
-4. Build and upload (add `-e <env>` if the project has multiple environments):
+Для сборки киоска используется `frontend/.env` с `VITE_KIOSK_TOKEN` (создаётся `setup-ubuntu.sh` из `KIOSK_TOKEN`). `.env` содержит секреты и не коммитится.
 
-```bash
-pio run
-pio run -t upload --upload-port <PORT>
-```
+## Эндпоинты и UI
 
-5. Check logs:
+Описание каждой страницы админки и каждого экрана киоска с их функционалом: [`PAGES.md`](PAGES.md).
 
-```bash
-pio device monitor --port <PORT> --baud 115200
-```
+- Админка: `http://localhost:8080/`
+- Киоск: `http://localhost:8081/kiosk`
+- Проверка живости: `GET /health`
+- Готовность: `GET /readyz` (проверяет покрытие партиций БД)
+- Метрики: `GET /metrics`
+- API киоска: `/api/kiosk/*` (заголовок `X-Kiosk-Token`)
+- Админ-API: `/api/*`, `/auth/*`, `/stats/*` (JWT cookie + CSRF для изменяющих запросов)
+- Эмулятор оплаты: `/emulator/pay/{payment_id}`, `/emulator/webhook`
 
-Notes:
-- Use MQTT credentials/ACL provisioned for the same machine ID (`laundry/{id}/commands`, `laundry/{id}/events`).
-- Broker TLS port is `${MQTT_PORT:-8883}`; the device must trust the same CA used by Mosquitto.
-- After flashing, verify MQTT connection and `heartbeat`/`cycle_started`/`cycle_finished` events in broker/app logs.
+## Ручное освобождение машины (админ)
 
-## Main endpoints / UI
+Если машина зависла в статусе `busy` (например, оплата/запуск были прерваны и события `cycle_finished`/`cycle_failed` не пришли), администратор может освободить её вручную.
 
-- Admin UI: `http://localhost:8080/`
-- Kiosk UI: `http://localhost:8081/kiosk`
-- Health: `GET /health`
-- Readiness: `GET /readyz` (checks DB partition coverage)
-- Metrics: `GET /metrics` (Prometheus format)
-- Kiosk API: `/api/kiosk/*` (requires `X-Kiosk-Token`)
-- Admin API: `/api/*`, `/auth/*` (JWT cookie + CSRF for state-changing requests)
+- **UI:** админка (`/machines`) → кнопка **«Освободить»** (только для `busy`-машин, с подтверждением).
+- **API:** `POST /api/machines/{id}/release` (требуется роль `admin`).
 
-## Manual machine release (admin)
+Что происходит в транзакции БД:
+- `pending`-заказы машины переводятся в `cancelled`;
+- ожидающие `start_retries` для `paid`-заказов машины переводятся в `cancelled` (чтобы отложенный автозапуск не сработал после ручного освобождения);
+- статус машины `busy` → `free`;
+- `paid`-заказы **не** меняются (история оплат сохраняется).
 
-If a machine is stuck as `busy` (for example, payment/start flow was interrupted and no `cycle_finished`/`cycle_failed` event was recorded), an admin can release it manually.
+Использовать только если машина физически свободна: при реально идущей стирке ручное освобождение сделает её доступной для нового заказа до окончания цикла.
 
-- **UI:** Admin panel (`/machines`) -> **Release** button (visible only for `busy` machines). The UI asks for confirmation.
-- **API:** `POST /api/machines/{id}/release` (admin role required).
-
-What it does (transaction in DB):
-- `pending` orders for this machine -> `cancelled`
-- pending `start_retries` for this machine's `paid` orders -> `cancelled` (prevents a delayed auto-start after manual release)
-- machine status `busy` -> `free`
-- `paid` orders are **not** changed (payment history is preserved)
-
-Use this only when the physical machine is actually idle. If the machine is still running, manual release will make it available for a new order before the real cycle ends.
-
-## Operations
+## Эксплуатация
 
 ```bash
-# logs
+# статус и логи
+docker compose ps
 docker compose logs -f app
 docker compose logs -f mosquitto
 
-# rebuild app only
+# пересборка приложения
 docker compose up -d --build app
 
-# rebuild kiosk only
+# пересборка киоска
 docker compose build --no-cache kiosk
 docker compose up -d --force-recreate kiosk
 
-# apply migrations
+# миграции
 docker compose run --rm migrate
 ```
 
-## Notes
+Обновление через CI и вручную, настройка после запуска и прошивка ESP32 описаны в [`DEPLOY.md`](DEPLOY.md).
 
-- `app` validates MQTT TLS CA (`MQTT_CA_PATH`) and JWT key files on startup.
-- `start_retry` worker retries machine start commands; `cash_handler` polls cash validator service.
-- `machine_events` is partitioned; keep `pg_partman` maintenance healthy (`/readyz` will fail when partition coverage is too short).
+## Примечания
+
+- `app` проверяет TLS CA (`MQTT_CA_PATH`) и файлы JWT-ключей при старте.
+- `start_retry` повторяет команду `start`, `cash_handler` опрашивает купюроприёмник, `card_handler` очищает зависшие pending-заказы.
+- `machine_events` партиционирована; при недостаточном покрытии партиций `/readyz` вернёт ошибку.
+- Данные БД, сертификаты и ключи хранятся в named volumes; `docker compose down` их сохраняет, `docker compose down -v` удаляет.
