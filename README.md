@@ -107,9 +107,9 @@ Backend и инфраструктура самообслуживания пра�
 - `mosquitto/` — конфиг и сертификаты Mosquitto
 - `prometheus/` — конфиг Prometheus
 - `emulator/` — эмулятор ESP32
-- `scripts/smoke.md` — smoke-проверки на стенде
+- `stendScripts/smoke.md` — smoke-проверки на стенде
 - `setup-ubuntu.sh` — первичная настройка стенда Ubuntu Desktop
-- `DEPLOY.md` — пошаговое развёртывание, запуск, обновление и прошивка ESP32
+- `stendScripts/DEPLOY.md` — пошаговое развёртывание, запуск, обновление и прошивка ESP32
 - `PAGES.md` — краткое описание страниц админки и экранов киоска
 
 ## Сервисы Docker Compose
@@ -131,8 +131,8 @@ Backend и инфраструктура самообслуживания пра�
 
 ## Развёртывание и запуск
 
-- **Стенд (Ubuntu Desktop):** пошаговый порядок развёртывания, запуска, настройки и обновления — [`DEPLOY.md`](DEPLOY.md). Первичная настройка автоматизирована скриптом [`setup-ubuntu.sh`](setup-ubuntu.sh).
-- **Проверка после запуска:** [`scripts/smoke.md`](scripts/smoke.md).
+- **Стенд (Ubuntu Desktop):** пошаговый порядок развёртывания, запуска, настройки и обновления — [`stendScripts/DEPLOY.md`](stendScripts/DEPLOY.md). Первичная настройка автоматизирована скриптом [`setup-ubuntu.sh`](setup-ubuntu.sh).
+- **Проверка после запуска:** [`stendScripts/smoke.md`](stendScripts/smoke.md).
 
 ### Локальная разработка
 
@@ -162,7 +162,7 @@ Vite dev server проксирует API на `http://localhost:8080` (см. `fr
 
 ## Конфигурация
 
-Основные переменные `.env` в корне (полный набор и порядок первичной настройки — в [`DEPLOY.md`](DEPLOY.md)):
+Основные переменные `.env` в корне (полный набор и порядок первичной настройки — в [`stendScripts/DEPLOY.md`](stendScripts/DEPLOY.md)):
 
 - **БД и MQTT:** `POSTGRES_PASSWORD`, `MQTT_PORT`, `MQTT_TOPIC`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_PROVISIONER_USERNAME`, `MQTT_PROVISIONER_PASSWORD`, `MQTT_ADMIN_PASSWORD`, `MQTT_IP`
 - **Безопасность:** `SECRET_KEY` (32 байта после base64), `KIOSK_TOKEN`, `ADMIN_REGISTRATION_KEY`, `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH`, `COOKIE_SECURE`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`
@@ -219,7 +219,7 @@ docker compose up -d --force-recreate kiosk
 docker compose run --rm migrate
 ```
 
-Обновление через CI и вручную, настройка после запуска и прошивка ESP32 описаны в [`DEPLOY.md`](DEPLOY.md).
+Обновление через CI и вручную, настройка после запуска и прошивка ESP32 описаны в [`stendScripts/DEPLOY.md`](stendScripts/DEPLOY.md).
 
 ## Примечания
 
