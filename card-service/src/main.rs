@@ -41,6 +41,7 @@ struct StatusResponse {
     reconnecting: bool,
     port: String,
     baud: u32,
+    terminal_state: String,
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -64,6 +65,7 @@ async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
         reconnecting: state.card.is_port_reconnecting(connected),
         port: (*state.port_name).clone(),
         baud: state.baud,
+        terminal_state: state.card.terminal_state(),
     })
 }
 
@@ -126,6 +128,7 @@ async fn payment(
         })?;
 
     let (op_result, host) = result;
+    state.card.set_terminal_state(host.terminal_state());
 
     match &op_result {
         // Порт мёртв: host НЕ возвращаем в пул — reconnect_loop переоткроет
@@ -229,13 +232,14 @@ async fn reconnect_loop(state: AppState) {
                 // Проверяем, что терминал готов (IDL → READY)
                 match host.send_idl_and_wait() {
                     Ok(()) => {
-                        tracing::info!(port = %state.port_name, baud = state.baud, "CARD port reopened and terminal READY");
+                        state.card.set_terminal_state(host.terminal_state());
+                        tracing::info!(..., "CARD port reopened and terminal READY");
                         state.card.put_host(host).await;
                         backoff = Duration::from_secs(2);
                     }
                     Err(e) => {
+                        state.card.set_terminal_state(host.terminal_state());
                         tracing::warn!(error = %e, "port opened but terminal not READY — retry");
-                        // host не кладём в пул, backoff
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(Duration::from_secs(60));
                     }
@@ -283,7 +287,10 @@ async fn keepalive_loop(state: AppState) {
         let host_opt = state.card.take_host().await;
         if let Some(mut host) = host_opt {
             match host.send_idl_and_wait() {
-                Ok(()) => state.card.put_host(host).await,
+                Ok(()) => {
+                    state.card.set_terminal_state(host.terminal_state());
+                    state.card.put_host(host).await;
+                }
                 Err(e) if e.starts_with("io:") => {
                     // Порт мёртв — выбрасываем host, reconnect откроет заново.
                     // Заодно status() начнёт отдавать connected=false.
@@ -291,6 +298,7 @@ async fn keepalive_loop(state: AppState) {
                     drop(host);
                 }
                 Err(e) => {
+                    state.card.set_terminal_state(host.terminal_state());
                     tracing::warn!(error = %e, "keepalive IDL failed");
                     state.card.put_host(host).await;
                 }

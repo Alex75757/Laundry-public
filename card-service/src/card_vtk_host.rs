@@ -1,9 +1,9 @@
-use chrono::{FixedOffset, Local};
-use serialport::{self, ClearBuffer};
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use chrono::{ FixedOffset, Local };
+use serialport::{ self, ClearBuffer };
+use std::io::{ Read, Write };
+use std::sync::atomic::{ AtomicBool, Ordering };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{ Duration, Instant };
 // ─────────────────────────────────────────────
 // CardService: обёртка над портом + busy-флаг
 // ─────────────────────────────────────────────
@@ -13,6 +13,7 @@ pub struct CardService {
     payment_in_progress: AtomicBool,
     reconnecting: std::sync::atomic::AtomicBool,
     cancel_requested: Arc<AtomicBool>,
+    terminal_state: std::sync::Mutex<String>,
 }
 
 impl CardService {
@@ -23,6 +24,7 @@ impl CardService {
             payment_in_progress: AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            terminal_state: std::sync::Mutex::new(String::new()),
         }
     }
     pub fn with_host(host: CardHost) -> Self {
@@ -32,6 +34,7 @@ impl CardService {
             payment_in_progress: AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            terminal_state: std::sync::Mutex::new(String::new()),
         }
     }
     pub fn try_acquire(&self) -> bool {
@@ -82,10 +85,7 @@ impl CardService {
     /// Переоткрытие идёт только когда порт реально потерян, а терминал не
     /// занят оплатой/keepalive (у них host тоже временно вне пула).
     pub fn is_port_reconnecting(&self, host_present: bool) -> bool {
-        self.is_reconnecting()
-            && !host_present
-            && !self.is_busy()
-            && !self.is_payment_in_progress()
+        self.is_reconnecting() && !host_present && !self.is_busy() && !self.is_payment_in_progress()
     }
     pub fn request_cancel(&self) {
         self.cancel_requested.store(true, Ordering::Release);
@@ -102,6 +102,18 @@ impl CardService {
 
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel_requested.clone()
+    }
+    pub fn set_terminal_state(&self, state: &str) {
+        if let Ok(mut g) = self.terminal_state.lock() {
+            *g = state.to_string();
+        }
+    }
+
+    pub fn terminal_state(&self) -> String {
+        self.terminal_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -126,7 +138,10 @@ fn is_io_err(msg: &str) -> bool {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02X}", b)).collect()
+    bytes
+        .iter()
+        .map(|b| format!("{:02X}", b))
+        .collect()
 }
 
 fn parse_u64_ascii(value: &[u8]) -> Option<u64> {
@@ -153,19 +168,19 @@ pub enum CardDirection {
 impl CardDirection {
     pub fn discriminator(self) -> u16 {
         match self {
-            CardDirection::VmcToPos => 0x96FB,
-            CardDirection::PosToVmc => 0x97FB,
+            CardDirection::VmcToPos => 0x96fb,
+            CardDirection::PosToVmc => 0x97fb,
         }
     }
 }
 
 /// CRC16-CCITT (полином 0x1021, начальное значение 0xFFFF).
 fn crc16(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
+    let mut crc: u16 = 0xffff;
     for &byte in data {
         crc ^= (byte as u16) << 8;
         for _ in 0..8 {
-            if crc & 0x8000 != 0 {
+            if (crc & 0x8000) != 0 {
                 crc = (crc << 1) ^ 0x1021;
             } else {
                 crc <<= 1;
@@ -181,7 +196,7 @@ fn build_packet(tlv_data: &[u8], direction: CardDirection) -> Vec<u8> {
     let length = (2 + tlv_data.len()) as u16;
 
     let mut packet = Vec::with_capacity(1 + 2 + 2 + tlv_data.len() + 2);
-    packet.push(0x1F);
+    packet.push(0x1f);
     packet.extend_from_slice(&length.to_be_bytes());
     packet.extend_from_slice(&direction.discriminator().to_be_bytes());
     packet.extend_from_slice(tlv_data);
@@ -257,7 +272,7 @@ impl CardFrameParser {
     fn try_extract(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
             // 1. Найти стартовый байт 0x1F
-            let start = match self.buf.iter().position(|&b| b == 0x1F) {
+            let start = match self.buf.iter().position(|&b| b == 0x1f) {
                 Some(p) => p,
                 None => {
                     // Мусор без 0x1F — выбросить (но оставить хвост
@@ -312,8 +327,8 @@ impl CardFrameParser {
             self.buf.drain(..total);
 
             let disc_name = match disc {
-                0x96FB => "VmcToPos",
-                0x97FB => "PosToVmc",
+                0x96fb => "VmcToPos",
+                0x97fb => "PosToVmc",
                 _ => "unknown",
             };
             tracing::debug!(
@@ -343,15 +358,17 @@ pub struct CardHost {
     /// Время последней отправки IDL (для троттлинга ≤ 1 запроса в 10 секунд).
     last_idl_sent: Option<Instant>,
     cancel_requested: Arc<AtomicBool>,
+    terminal_state: String,
 }
 
 impl CardHost {
     pub fn new(
         port_name: &str,
         baud_rate: u32,
-        cancel_requested: Arc<AtomicBool>,
+        cancel_requested: Arc<AtomicBool>
     ) -> Result<Self, String> {
-        let port = serialport::new(port_name, baud_rate)
+        let port = serialport
+            ::new(port_name, baud_rate)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)
             .stop_bits(serialport::StopBits::One)
@@ -362,13 +379,12 @@ impl CardHost {
             .open()
             .map_err(|e| format!("Не удалось открыть порт {port_name}: {e}"))?;
 
-        port.clear(ClearBuffer::All)
-            .map_err(|e| format!("clear buffer failed: {e}"))?;
+        port.clear(ClearBuffer::All).map_err(|e| format!("clear buffer failed: {e}"))?;
 
         tracing::info!(port = %port_name, baud = baud_rate, "CARD port opened");
 
         std::thread::sleep(Duration::from_millis(500));
-        
+
         Ok(CardHost {
             port,
             parser: CardFrameParser::new(),
@@ -377,12 +393,17 @@ impl CardHost {
             keepalive_secs: 10,
             last_idl_sent: None,
             cancel_requested,
+            terminal_state: String::new(),
         })
     }
 
     /// Публичный геттер для фонового keepalive-таска.
     pub fn keepalive_secs(&self) -> u32 {
         self.keepalive_secs
+    }
+
+    pub fn terminal_state(&self) -> &str {
+        &self.terminal_state
     }
 
     pub fn probe(&mut self) -> Result<(), String> {
@@ -457,9 +478,15 @@ impl CardHost {
 
                         for (tag, val) in parse_tlv(&response_tlv) {
                             match tag {
-                                0x01 if val == b"IDL" => is_idl = true,
-                                0x03 => op = parse_u8_ascii(&val),
-                                0x05 => ka = parse_u64_ascii(&val).map(|n| n as u32),
+                                0x01 if val == b"IDL" => {
+                                    is_idl = true;
+                                }
+                                0x03 => {
+                                    op = parse_u8_ascii(&val);
+                                }
+                                0x05 => {
+                                    ka = parse_u64_ascii(&val).map(|n| n as u32);
+                                }
                                 _ => {}
                             }
                         }
@@ -477,8 +504,12 @@ impl CardHost {
                             for (tag, val) in &parse_tlv(&response_tlv) {
                                 if *tag == 0x12 {
                                     if let Ok(s) = std::str::from_utf8(val) {
-                                        let decoded =
-                                            s.split('=').last().unwrap_or(s).trim().to_string();
+                                        let decoded = s
+                                            .split('=')
+                                            .last()
+                                            .unwrap_or(s)
+                                            .trim()
+                                            .to_string();
                                         tracing::info!(raw = %s, state = %decoded, "IDL: STATUS decoded");
                                         state = Some(decoded);
                                     }
@@ -529,7 +560,7 @@ impl CardHost {
                                             if is_io_err(&e) {
                                                 return Err(e);
                                             }
-                                            tracing::debug!(error = %e, "STATUS extra read failed")
+                                            tracing::debug!(error = %e, "STATUS extra read failed");
                                         }
                                     }
                                 }
@@ -537,6 +568,7 @@ impl CardHost {
 
                             // 3. Проверяем READY
                             if let Some(s) = state {
+                                self.terminal_state = s.clone();
                                 if s != "READY" {
                                     tracing::warn!(state = %s, "terminal is not READY");
                                     return Err(format!("terminal not ready: STATE={s}"));
@@ -615,9 +647,15 @@ impl CardHost {
 
                     for (tag, val) in parse_tlv(&response_tlv) {
                         match tag {
-                            0x01 if val == b"VRP" => is_vrp = true,
-                            0x03 => op_in_response = parse_u8_ascii(&val),
-                            0x04 => amount_in_response = parse_u64_ascii(&val),
+                            0x01 if val == b"VRP" => {
+                                is_vrp = true;
+                            }
+                            0x03 => {
+                                op_in_response = parse_u8_ascii(&val);
+                            }
+                            0x04 => {
+                                amount_in_response = parse_u64_ascii(&val);
+                            }
                             _ => {}
                         }
                     }
@@ -723,8 +761,12 @@ impl CardHost {
 
                     for (tag, val) in parse_tlv(&response_tlv) {
                         match tag {
-                            0x01 if val == b"FIN" => is_fin = true,
-                            0x04 => amount_in_response = parse_u64_ascii(&val),
+                            0x01 if val == b"FIN" => {
+                                is_fin = true;
+                            }
+                            0x04 => {
+                                amount_in_response = parse_u64_ascii(&val);
+                            }
                             _ => {}
                         }
                     }
@@ -769,7 +811,8 @@ impl CardHost {
         // post-FIN IDL — при любом исходе
         match self.send_idl_and_wait() {
             Ok(()) => tracing::info!("post-FIN IDL sent, terminal ready"),
-            Err(e) => tracing::warn!(
+            Err(e) =>
+                tracing::warn!(
                 error = %e,
                 "post-FIN IDL failed (terminal may need manual reset)"
             ),
