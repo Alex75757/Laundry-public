@@ -22,7 +22,7 @@ Backend и инфраструктура самообслуживания пра�
 ### Оплата и фискализация
 
 - `card-service` — работа с банковским терминалом по serial (порт/скорость настраиваются), переподключение с backoff, статусы `connected`, `busy`, `payment_in_progress`, `reconnecting`.
-- `cashcode-service` — приём наличных через купюроприёмник (`/api/status`, `/api/enable`, `/api/disable`, `/api/return`, `/api/reset`); `app` опрашивает его каждые 1.5 с.
+- `cashcode-service` — приём наличных через купюроприёмник (`/api/status`, `/api/enable`, `/api/disable`, `/api/return`, `/api/reset`); `app` опрашивает его каждые 1.5 с. **⚠️ Важно: сервис `cashcode` сам не восстанавливается после ошибки/зависания — контейнер `cashcode` нужно перезапускать из админки («Сервисы» → «Купюроприёмник» → «Перезагрузить»).**
 - МодульКасса — фоновый воркер фискализации: создание и проверка чеков, статусы `fiscal_status`, попытки/ошибки, фискальный QR; печать через `printer-service`; опция печати при сбое фискализации (`ALLOW_PRINT_ON_FISCAL_FAIL`).
 - Эмулятор оплаты `/emulator/pay/{payment_id}` и `/emulator/webhook` для проверки карточного сценария без терминала.
 - Запуск машины после оплаты: события `payment_received` и команда `start`; при ошибке MQTT/недоступности машины — `start_retry` (30 с / 2 мин / 10 мин) и статус `exhausted` после 3 попыток.
@@ -53,6 +53,7 @@ Backend и инфраструктура самообслуживания пра�
 - `/health`, `/readyz` (проверка покрытия партиций `machine_events`), `/metrics` в формате Prometheus; Prometheus и Grafana в compose.
 - Партиционирование `machine_events` по месяцам (`pg_partman` + `pg_cron`), перенос старых партиций в схему `archive`.
 - Фоновые воркеры: `start_retry`, `cash_handler`, `card_handler` (очистка stale pending), фискальный воркер, очистка по TTL.
+- Уведомления в MAX (`src/max_client.rs`): мониторы машин (MQTT) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности и восстановлении; токен маскируется в логах, ошибки отправки повторяются на следующем тике. Уведомления сами сервисы не перезапускают.
 
 ## Стек
 
@@ -172,6 +173,7 @@ Vite dev server проксирует API на `http://localhost:8080` (см. `fr
 - **Безопасность:** `SECRET_KEY` (32 байта после base64), `KIOSK_TOKEN`, `ADMIN_REGISTRATION_KEY`, `JWT_PRIVATE_KEY_PATH`, `JWT_PUBLIC_KEY_PATH`, `COOKIE_SECURE`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`
 - **Сервисы и оборудование:** `CASHCODE_WEB_URL`, `LAUNDRY_PRINTER_URL`, `CARD_SERVICE_URL`, `CARD_TIMEOUT_MS`, `PRINTER_PORT`, `CASHCODE_PORT`, `CARD_SERIAL_PORT`, `CARD_SERIAL_BAUD`
 - **Поведение:** `OPERATION_TTL_SECS`, `CYCLE_DURATION_IN_SECONDS`, `ALLOW_PRINT_ON_FISCAL_FAIL`, `LOCATION_SLUG`, `COMPANY_NAME`, `RUST_LOG`
+- **Уведомления MAX:** `MAX_BOT_TOKEN` (или `MAX_BOT_TOKEN_FILE`), `MAX_CHAT_ID`, `MONITOR_INTERVAL_SECS`, `OFFLINE_THRESHOLD_SECS`
 - **Эмуляторы:** `EMULATOR_MACHINE_NAME_1/2`, `EMULATOR_MACHINE_PASSWORD_1/2`
 
 Для сборки киоска используется `frontend/.env` с `VITE_KIOSK_TOKEN` (создаётся `setup-ubuntu.sh` из `KIOSK_TOKEN`). `.env` содержит секреты и не коммитится.
