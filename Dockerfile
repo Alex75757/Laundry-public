@@ -35,6 +35,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libudev1 \
     && rm -rf /var/lib/apt/lists/*
 
+    # ── Сертификат Минцифры для MAX API ──
+COPY russian_trusted_root_ca.cer /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
+RUN update-ca-certificates
+
 WORKDIR /app
 
 # Бинарник приложения
