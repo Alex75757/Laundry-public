@@ -100,7 +100,7 @@ services:
       # нельзя — заказ уйдёт в failed посреди ввода PIN.
       CARD_TIMEOUT_MS: ${CARD_TIMEOUT_MS:-150000}
       CYCLE_DURATION_IN_SECONDS: ${CYCLE_DURATION_IN_SECONDS:-false}
-      # ── Telegram монитор ──
+      # ──  MAX монитор ──
       MAX_BOT_TOKEN: ${MAX_BOT_TOKEN:-}
       MAX_CHAT_ID: ${MAX_CHAT_ID:-}
       MONITOR_INTERVAL_SECS: ${MONITOR_INTERVAL_SECS:-60}
