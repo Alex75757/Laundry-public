@@ -25,15 +25,6 @@ impl CardService {
             cancel_requested: Arc::new(AtomicBool::new(false)),
         }
     }
-    pub fn with_host(host: CardHost) -> Self {
-        Self {
-            host: tokio::sync::Mutex::new(Some(host)),
-            busy: std::sync::atomic::AtomicBool::new(false),
-            payment_in_progress: AtomicBool::new(false),
-            reconnecting: std::sync::atomic::AtomicBool::new(false),
-            cancel_requested: Arc::new(AtomicBool::new(false)),
-        }
-    }
     pub fn try_acquire(&self) -> bool {
         let ok = !self.busy.swap(true, std::sync::atomic::Ordering::AcqRel);
         if !ok {
@@ -96,10 +87,6 @@ impl CardService {
         self.cancel_requested.store(false, Ordering::Release);
     }
 
-    pub fn is_cancel_requested(&self) -> bool {
-        self.cancel_requested.load(Ordering::Acquire)
-    }
-
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel_requested.clone()
     }
@@ -143,18 +130,15 @@ fn parse_u8_ascii(value: &[u8]) -> Option<u8> {
 
 /// Направление кадра CARD.
 /// - `VmcToPos` → 0x96FB (киоск/VMC → терминал: IDL, VRP, FIN)
-/// - `PosToVmc` → 0x97FB (терминал/POS → киоск: ответы)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardDirection {
     VmcToPos,
-    PosToVmc,
 }
 
 impl CardDirection {
     pub fn discriminator(self) -> u16 {
         match self {
             CardDirection::VmcToPos => 0x96FB,
-            CardDirection::PosToVmc => 0x97FB,
         }
     }
 }
