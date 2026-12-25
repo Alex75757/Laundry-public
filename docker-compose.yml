@@ -9,7 +9,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.postgres
-    container_name: laundry-postgres
+    container_name: postgres
     environment:
       POSTGRES_USER: laundry
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
@@ -156,7 +156,7 @@ services:
 
   esp32-emulator-1:
     build: ./emulator
-    container_name: laundry-esp32-emulator-1
+    container_name: esp32-emulator-1
     restart: unless-stopped
     environment:
       - MQTT_HOST=mosquitto
@@ -174,7 +174,7 @@ services:
 
   esp32-emulator-2:
     build: ./emulator
-    container_name: laundry-esp32-emulator-2
+    container_name: esp32-emulator-2
     restart: unless-stopped
     environment:
       - MQTT_HOST=mosquitto
