@@ -1,10 +1,57 @@
 ﻿# Laundry Kiosk / Laundry-LLM
 
-Backend и инфраструктура самообслуживания прачечной: управление машинами по MQTT (TLS + Dynamic Security), оплата картой и наличными, фискализация МодульКасса, админ-панель, киоск и мониторинг.
+Инфраструктура самообслуживания прачечной: управление машинами по MQTT (TLS + Dynamic Security), оплата картой и наличными, фискализация МодульКасса, админ-панель и мониторинг состяний, киоск для клиенов.
 
 ## Введение
 
-Фронтенды проекта — это два SPA-приложения (Vue 3 + Vite): админ-панель и киоск. Бэкенд — монолит на Rust (`app`: `axum`, `sqlx`, `tokio`, `rumqttc`) и три микросервиса для работы с оборудованием: `card-service` (банковский терминал), `cashcode-service` (купюроприёмник) и `printer-service` (печать чеков).
+Фронтенды проекта — это два SPA-приложения (Vue 3 + Vite): админ-панель и киоск. Бэкенд — монолит на Rust (`app`: `axum`, `sqlx`, `tokio`, `rumqttc`) и три микросервиса для работы с оборудованием: `card-service` (банковский терминал), `cashcode-service` (купюроприёмник) и `printer-service` (печать чеков). Есть отдельный сервис - эмулятор стирльной или сушильной машины на ESP32
+
+## Архитектура
+
+```text
+Клиенты и прокси:
+┌───────────────┐  HTTP :8080  ┌────────────────┐    /api /auth /stats       ┌────────────────────────────┐
+│ Admin browser │ ───────────► │ admin (nginx)  │ ─────────────────────────► │ app (Rust, axum) :8080     │
+└───────────────┘              └────────────────┘                            │ HTTP API · MQTT listener   │
+                                                                             │ provisioner · start_retry  │
+┌───────────────┐  HTTP :8081  ┌────────────────┐         /api/kiosk         │ cash/card handlers         │
+│ Kiosk browser │ ───────────► │ kiosk (nginx)  │ ─────────────────────────► │ fiscal worker              │
+└───────────────┘              └────────────────┘                            │ MAX monitors (max_inform)  │
+                                                                             └─────────────┬──────────────┘
+```
+
+```text
+Бэкенд, микросервисы, MQTT и мониторинг:
+                                    ┌──────────────────────────────┐
+                                    │ app (Rust, axum)             │
+                                    │ fiscal worker (ModulKassa)   │
+                                    └──────────────┬───────────────┘
+         ┌────────────────────┬────────────────────┼────────────────────┬────────────────────┐
+         │ SQLx               │ HTTP               │ HTTP               │ HTTP               │ MQTT/TLS :8883
+         │                    │                    │                    │                    │
+         ▼                    ▼                    ▼                    ▼                    ▼
+┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+│ PostgreSQL       │ │ card-service     │ │ cashcode-service │ │ printer-service  │ │ mosquitto        │
+│ + pg_cron        │ │ :3002            │ │ :3000            │ │ :3001            │ │ Dynamic Security │
+│ + pg_partman     │ └──────────────────┘ └──────────────────┘ └──────────────────┘ │ + TLS            │
+│ + archive        │                                                                └────────┬─────────┘
+└─────────▲────────┘                                                                         │ MQTT/TLS
+          │ SQL                                                                              ▼
+┌─────────┴──────────┐                                                           ┌──────────────────────────┐
+│ migrate (one-shot) │                                                           │ ESP32 / эмулятор машины  │
+└────────────────────┘                                                           │ laundry/{id}/commands    │
+                                                                                  │ laundry/{id}/events      │
+                                                                                  └──────────────────────────┘
+
+[app /metrics] ──scrape──► [Prometheus :9090] ──query──► [Grafana :3000]
+```
+
+- **Браузеры** ходят только в свои nginx: админка (`:8080`) — `/api /auth /stats /emulator /metrics`, киоск (`:8081`) — `/api/kiosk`; оба проксируют запросы в `app:8080`.
+- **`app`** — монолит: HTTP API (JWT RS256, CSRF, `X-Kiosk-Token`), MQTT-листенер и провижининг (`laundry-stats` и отдельный `provisioner` для `$CONTROL`), воркеры `start_retry`, `cash_handler`, `card_handler`, фискальный воркер (клиент МодульКассы внутри `app`) и MAX-мониторы.
+- **`mosquitto`** — MQTT/TLS с Dynamic Security: машина публикует `laundry/{id}/events` и подписывается на `laundry/{id}/commands`; `app` слушает `laundry/+/events` и отправляет команды/события оплаты.
+- **Микросервисы** — отдельные контейнеры: `card-service` (банковский терминал, `:3002`), `cashcode-service` (купюроприёмник, `:3000`), `printer-service` (печать чеков, `:3001`).
+- **`max_inform`** — уведомления в MAX (`MaxClient`, `src/max_client.rs`, HTTPS `platform-api2.max.ru`): мониторы машин (онлайн в Mosquitto) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности/восстановлении; только оповещают, ничего не перезапускают.
+- **PostgreSQL** — машины, заказы, программы/прайс и партиционированная `machine_events` (`pg_cron` + `pg_partman`, партиции старше 6 мес. — в схему `archive`); миграции выполняет one-shot контейнер `migrate`.
 
 ## Возможности
 
@@ -66,43 +113,6 @@ Backend и инфраструктура самообслуживания пра�
 - **Оборудование и сервисы:** `cashcode-service`, `printer-service`, `card-service`.
 - **Мониторинг:** Prometheus + Grafana.
 - **CI/CD:** GitHub Actions (self-hosted runner).
-
-## Архитектура
-
-```text
-[Admin browser] --HTTP :8080--> [admin nginx] --/api /auth /stats /emulator-->+
-[Kiosk browser] --HTTP :8081--> [kiosk nginx] --/api/kiosk /emulator---------->|
-                                                                               v
-                                                                  +---------------------------+
-                                                                  | app (Rust, axum)          |
-                                                                  |---------------------------|
-                                                                  | HTTP API                  |
-                                                                  | MQTT listener (events)    |
-                                                                  | MQTT provisioner ($CONTROL)|
-                                                                  | start_retry worker        |
-                                                                  | cash_handler poller       |
-                                                                  | fiscal worker             |
-                                                                  +--+----+----+----+----+----+
-                                                                     |    |    |    |    |
-                                                          SQLx <-----+    |    |    |    +-----> HTTP: printer-service
-                                                                         |    |    |
-                                                                         |    |    +----------> HTTP: card-service
-                                                                         |    +---------------> HTTP: cashcode-service
-                                                                         |
-                                                      MQTT TLS :8883 <---+---> [mosquitto (Dynamic Security)]
-                                                                                     ^
-                                                                                     |
-                                                                          ESP32 / эмулятор машины
-                                                                          subscribe: laundry/{id}/commands
-                                                                          publish:   laundry/{id}/events
-
-+-----------+      SQL       +---------------------------+
-| migrate   +--------------->| PostgreSQL                |
-| (one-shot)|                | + pg_cron + pg_partman    |
-+-----------+                +---------------------------+
-
-[app /metrics] --scrape--> [Prometheus :9090] --query--> [Grafana :3000]
-```
 
 ## Структура репозитория
 
