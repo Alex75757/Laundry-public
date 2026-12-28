@@ -50,7 +50,7 @@
 - **`app`** — монолит: HTTP API (JWT RS256, CSRF, `X-Kiosk-Token`), MQTT-листенер и провижининг (`laundry-stats` и отдельный `provisioner` для `$CONTROL`), воркеры `start_retry`, `cash_handler`, `card_handler`, фискальный воркер (клиент МодульКассы внутри `app`) и MAX-мониторы.
 - **`mosquitto`** — MQTT/TLS с Dynamic Security: машина публикует `laundry/{id}/events` и подписывается на `laundry/{id}/commands`; `app` слушает `laundry/+/events` и отправляет команды/события оплаты.
 - **Микросервисы** — отдельные контейнеры: `card-service` (банковский терминал, `:3002`), `cashcode-service` (купюроприёмник, `:3000`), `printer-service` (печать чеков, `:3001`).
-- **`max_inform`** — уведомления в MAX (`MaxClient`, `src/max_client.rs`, HTTPS `platform-api2.max.ru`): мониторы машин (онлайн в Mosquitto) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности/восстановлении; только оповещают, ничего не перезапускают.
+- **`max_inform`** — уведомления в MAX (`MaxClient`, `src/max_client.rs`, HTTPS `platform-api2.max.ru`): мониторы машин (онлайн в Mosquitto) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности/восстановлении; также приходят уведомления о запуске/завершении программы стирки (события MQTT `cycle_started` / `cycle_finished` / `cycle_failed`); только оповещают, ничего не перезапускают.
 - **PostgreSQL** — машины, заказы, программы/прайс и партиционированная `machine_events` (`pg_cron` + `pg_partman`, партиции старше 6 мес. — в схему `archive`); миграции выполняет one-shot контейнер `migrate`.
 
 ## Возможности
@@ -100,7 +100,7 @@
 - `/health`, `/readyz` (проверка покрытия партиций `machine_events`), `/metrics` в формате Prometheus; Prometheus и Grafana в compose.
 - Партиционирование `machine_events` по месяцам (`pg_partman` + `pg_cron`), перенос старых партиций в схему `archive`.
 - Фоновые воркеры: `start_retry`, `cash_handler`, `card_handler` (очистка stale pending), фискальный воркер, очистка по TTL.
-- Уведомления в MAX (`src/max_client.rs`): мониторы машин (MQTT) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности и восстановлении; токен маскируется в логах, ошибки отправки повторяются на следующем тике. Уведомления сами сервисы не перезапускают.
+- Уведомления в MAX (`src/max_client.rs`): мониторы машин (MQTT) и сервисов (`card`, `cash`, `printer`) раз в `MONITOR_INTERVAL_SECS` присылают алерты о недоступности и восстановлении; события программ (`cycle_started`, `cycle_finished`, `cycle_failed`) — уведомления «Программа запущена / завершена (с ошибкой)» с машиной, заказом, временем и длительностью. Токен маскируется в логах, ошибки отправки мониторов повторяются на следующем тике (события программ не повторяются, дубликаты по `(event_id, ts)` не уведомляют). Уведомления сами сервисы не перезапускают.
 
 ## Стек
 
