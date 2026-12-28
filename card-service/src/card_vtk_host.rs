@@ -13,6 +13,7 @@ pub struct CardService {
     payment_in_progress: AtomicBool,
     reconnecting: std::sync::atomic::AtomicBool,
     cancel_requested: Arc<AtomicBool>,
+    card_presented: Arc<AtomicBool>,
 }
 
 impl CardService {
@@ -23,6 +24,7 @@ impl CardService {
             payment_in_progress: AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             cancel_requested: Arc::new(AtomicBool::new(false)),
+            card_presented: Arc::new(AtomicBool::new(false)),
         }
     }
     pub fn try_acquire(&self) -> bool {
@@ -40,13 +42,24 @@ impl CardService {
         self.busy.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn try_start_payment(&self) -> bool {
-        !self.payment_in_progress.swap(true, Ordering::AcqRel)
+        let ok = !self.payment_in_progress.swap(true, Ordering::AcqRel);
+        if ok {
+            self.card_presented.store(false, Ordering::Release);
+        }
+        ok
     }
     pub fn finish_payment(&self) {
+        self.card_presented.store(false, Ordering::Release);
         self.payment_in_progress.store(false, Ordering::Release);
     }
     pub fn is_payment_in_progress(&self) -> bool {
         self.payment_in_progress.load(Ordering::Acquire)
+    }
+    pub fn is_card_presented(&self) -> bool {
+        self.card_presented.load(Ordering::Acquire)
+    }
+    pub fn card_presented_handle(&self) -> Arc<AtomicBool> {
+        self.card_presented.clone()
     }
     pub async fn take_host(&self) -> Option<CardHost> {
         self.host.lock().await.take()
@@ -327,6 +340,7 @@ pub struct CardHost {
     /// Время последней отправки IDL (для троттлинга ≤ 1 запроса в 10 секунд).
     last_idl_sent: Option<Instant>,
     cancel_requested: Arc<AtomicBool>,
+    card_presented: Arc<AtomicBool>,
 }
 
 impl CardHost {
@@ -334,6 +348,7 @@ impl CardHost {
         port_name: &str,
         baud_rate: u32,
         cancel_requested: Arc<AtomicBool>,
+        card_presented: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let port = serialport::new(port_name, baud_rate)
             .data_bits(serialport::DataBits::Eight)
@@ -361,6 +376,7 @@ impl CardHost {
             keepalive_secs: 10,
             last_idl_sent: None,
             cancel_requested,
+            card_presented,
         })
     }
 
@@ -617,6 +633,7 @@ impl CardHost {
                     }
 
                     // Карта приложена → отмена больше невозможна
+                    self.card_presented.store(true, Ordering::Release);
                     self.cancel_requested.store(false, Ordering::Release);
 
                     if let Some(n) = op_in_response {

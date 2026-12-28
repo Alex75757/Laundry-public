@@ -37,6 +37,8 @@ struct StatusResponse {
     busy: bool,
     /// Идёт оплата (покупатель вводит PIN / терминал думает).
     payment_in_progress: bool,
+    /// Карта уже приложена к терминалу (отмена оплаты невозможна).
+    card_presented: bool,
     /// Идёт переоткрытие порта.
     reconnecting: bool,
     port: String,
@@ -61,6 +63,7 @@ async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
         connected,
         busy: state.card.is_busy(),
         payment_in_progress: state.card.is_payment_in_progress(),
+        card_presented: state.card.is_card_presented(),
         reconnecting: state.card.is_port_reconnecting(connected),
         port: (*state.port_name).clone(),
         baud: state.baud,
@@ -224,7 +227,12 @@ async fn reconnect_loop(state: AppState) {
         }
 
         // 4. host == None и порт свободен → пробуем открыть
-        match CardHost::new(&state.port_name, state.baud, state.card.cancel_handle()) {
+        match CardHost::new(
+            &state.port_name,
+            state.baud,
+            state.card.cancel_handle(),
+            state.card.card_presented_handle()
+        ) {
             Ok(mut host) => {
                 // Проверяем, что терминал готов (IDL → READY)
                 match host.send_idl_and_wait() {
