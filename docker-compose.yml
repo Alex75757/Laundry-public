@@ -32,6 +32,7 @@ services:
       - laundry-net
 
   mosquitto:
+    image: ghcr.io/alex75757/laundry-llm/mosquitto:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.mosquitto
@@ -46,7 +47,7 @@ services:
       - laundry-net
 
   migrate:
-    image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
+    image: ghcr.io/alex75757/laundry-llm/migrate:${IMAGE_TAG:-latest}
     build: .
     container_name: migrate
     command: ["./laundry-stats", "migrate"]
@@ -61,7 +62,7 @@ services:
       - laundry-net
 
   app:
-    image: laundry-app
+    image: ghcr.io/alex75757/laundry-llm/app:${IMAGE_TAG:-latest}
     build: .
     container_name: app
     depends_on:
@@ -123,7 +124,7 @@ services:
       - laundry-net
 
   admin:
-    image: admin
+    image: ghcr.io/alex75757/laundry-llm/admin:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.admin
@@ -140,7 +141,7 @@ services:
       - laundry-net
 
   kiosk:
-    image: kiosk
+    image: ghcr.io/alex75757/laundry-llm/kiosk:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.kiosk
@@ -155,6 +156,7 @@ services:
       - laundry-net
 
   esp32-emulator-1:
+    image: ghcr.io/alex75757/laundry-llm/esp32-emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: esp32-emulator-1
     restart: unless-stopped
@@ -173,6 +175,7 @@ services:
       - laundry-net
 
   esp32-emulator-2:
+    image: ghcr.io/alex75757/laundry-llm/esp32-emulator:${IMAGE_TAG:-latest}
     build: ./emulator
     container_name: esp32-emulator-2
     restart: unless-stopped
@@ -228,7 +231,7 @@ services:
       - laundry-net
 
   cashcode-service:
-    image: cashcode
+    image: ghcr.io/alex75757/laundry-llm/cashcode:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.cashcode
@@ -243,7 +246,7 @@ services:
 
   printer-service:
     <<: *shared-timezone
-    image: printer
+    image: ghcr.io/alex75757/laundry-llm/printer:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.printer
@@ -262,7 +265,7 @@ services:
     networks:
       - laundry-net
   card-service:
-    image: card
+    image: ghcr.io/alex75757/laundry-llm/card:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile.card

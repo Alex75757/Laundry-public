@@ -36,7 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
     # ── Сертификат Минцифры для MAX API ──
-COPY russian_trusted_root_ca.cer /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
+COPY Russian_Trusted_Root_CA.cer /usr/local/share/ca-certificates/russian_trusted_root_ca.crt
 RUN update-ca-certificates
 
 WORKDIR /app
